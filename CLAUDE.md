@@ -55,10 +55,17 @@ Accepted decisions (see `docs/adr/`):
   AccessKit for accessibility (GPUI evaluated and not chosen).
 - ADR 0002 — Extension host: own Node host, own `vscode` shim, JSON-RPC over
   stdio (LSP-style framing); selectively port MIT extHost code later.
+- ADR 0003 — Widgets: retained tree with taffy flexbox, events bubble from
+  the hit/focused widget, widgets report through an action queue, explicit
+  invalidation, painting into a plain `Scene` (GPU-free tests).
 
 Known pitfalls:
 - GPU bring-up dominates startup. Never let wgpu initialise all backends;
-  see `docs/perf.md`.
+  see `docs/perf.md`. On Linux GL starts first (80 ms to first frame),
+  Vulkan is the fallback (~200 ms, mostly the loader); decision D5.
+  `WGPU_BACKEND=gl|vulkan` forces one backend.
+- Fonts load on their own thread (`FontInit`) and are warmed there; never
+  shape the first frame's text with cold font faces on the UI thread.
 - Some hosts export `NIX_LDFLAGS=-L/usr/lib` (FHS glibc). `shell.nix`
   strips it; without that, binaries link against the wrong glibc.
 
@@ -69,6 +76,8 @@ Repository layout:
   `patina-lsp`/`patina-terminal` → `patina-ui` → `patina-theme`;
   `patina-text`, `patina-syntax`, `patina-rpc` (shared JSON-RPC framing),
   `patina-exthost`.
+- `assets/` — bundled assets (`icons/lucide`: Lucide subset, ISC; listed in
+  `THIRD_PARTY_NOTICES`).
 - `scripts/` — `bench-startup.sh` (the external startup timer used for every
   startup number in `docs/perf.md`).
 - `exthost/` — Node extension host (plain JS, no build step yet).

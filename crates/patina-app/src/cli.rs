@@ -18,11 +18,14 @@ Options:
 
 Development:
       --startup-report      Print startup timings as key=value lines and exit
-                            once ready (used by scripts/bench-startup.sh)
+                            after the first presented frame (used by
+                            scripts/bench-startup.sh)
 
 Environment:
   PATINA_HOME   Keep config, data, cache and logs under this one directory
   PATINA_LOG    Default log filter
+  WGPU_BACKEND  Force a GPU backend (`vulkan` or `gl`)
+  PATINA_THEME  `light` or `dark` (default) until settings arrive
 ";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

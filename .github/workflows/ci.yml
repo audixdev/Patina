@@ -46,7 +46,19 @@ jobs:
           PATINA_HOME: ${{ runner.temp }}/patina-home
         run: |
           cargo run -q -p patina-app -- --version
-          cargo run -q -p patina-app -- --startup-report .
+          cargo run -q -p patina-app -- --help
+      # Since M3 `--startup-report` opens a window, so it needs a display:
+      # Xvfb plus Mesa's software GL (llvmpipe). Not yet seen green on
+      # GitHub; drop `continue-on-error` once it has passed.
+      - name: patina first frame (Xvfb, software GL)
+        continue-on-error: true
+        env:
+          PATINA_HOME: ${{ runner.temp }}/patina-home
+          WGPU_BACKEND: gl
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb libegl1 libgl1-mesa-dri
+          xvfb-run -a cargo run -q -p patina-app -- --startup-report .
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

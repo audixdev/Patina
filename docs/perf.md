@@ -22,6 +22,122 @@ for every number.
 | Open + scroll 100 MB file | no freeze | Load 173 ms off the UI thread; window shown first. Worst-case page-jump scroll p99 7.8 ms/frame | Met for the spike |
 | Lazy extension host | starts only on activation | Verified: no process until the first command; 28–30 ms to ready | Met |
 
+M3 update (the real `patina` binary, not the spike): **GL is now the
+Linux default (decision D5)**, cold start to first presented frame 81 ms
+p50 (**met**; Vulkan, now only a fallback, 198 ms); idle RSS 127–129 MiB
+(met), idle CPU 0 ticks in 10 s. Details in "M3: the `patina` binary opens
+a window".
+
+## M3: the `patina` binary opens a window (2026-11-28)
+
+Machine A, uncommitted working tree on `4a77a1d`, release build. `patina`
+now shows the preview shell (side bar with a virtualised file list loaded
+off the UI thread, text input, buttons, scroll view, status bar).
+`--startup-report` prints `startup_ready_epoch_ns` after the first frame
+has been presented **and** the GPU has finished it (same definition as the
+spike's `--exit-after-first-frame`).
+
+### Startup (external, `scripts/bench-startup.sh`)
+
+| Command | First run | Warm p50 / p90 (n = 19) |
+|---|---|---|
+| `patina --startup-report` (Vulkan, early thread) | 208 ms | **198 / 203 ms** |
+| `WGPU_BACKEND=gl patina --startup-report` | 78 ms | **81 / 89 ms** |
+| `patina --startup-report .` (folder, GL remembered from an earlier run; n = 9) | 82 ms | 81 / 83 ms |
+
+In-process breakdown (`--log-level patina_ui=debug`), Vulkan: window
+created at 21 ms; Vulkan instance 131 ms, adapter +26 ms, device +23 ms on
+the early thread; GPU ready (surface + pipelines) at 183 ms; first frame
+CPU work 5.4 ms (layout + paint 1.5 ms); GPU wait 1.2 ms; first frame at
+189 ms. GL: GPU ready at ~66 ms, first frame at ~77 ms.
+
+Two fixes found while measuring:
+
+- The first paint spent **18 ms** loading font faces on the UI thread.
+  The font thread now shapes a warm-up sample in the UI and monospace
+  families (all theme weights) after discovery (discovery 14 ms, warm-up
+  +23 ms, both hidden behind GPU init). First paint is now 1.5 ms.
+- `RunOptions::new` spawned a second font-discovery thread that ran in
+  parallel with the one from `main()`. Removed.
+
+**Budget (< 150 ms): met with GL (81 ms p50), not met with Vulkan
+(198 ms p50).** Vulkan's cost is the loader (instance creation 131 ms: 14
+ICDs plus Steam layers on this machine).
+
+**Decision D5 (2026-11-28): GL is the Linux default**, Vulkan the
+fallback (started synchronously only if GL fails). Re-measured after the
+switch, with icons in the shell:
+
+| Command | First run | Warm p50 / p90 (n = 19) |
+|---|---|---|
+| `patina --startup-report` (GL default) | 82 ms | **80 / 84 ms** |
+| `patina --startup-report .` (GL default, folder) | 85 ms | 81 / 85 ms |
+| `WGPU_BACKEND=vulkan patina --startup-report` | 200 ms | 198 / 211 ms |
+
+If the default backend fails, `patina` writes the one that worked to
+`$state/gpu-fallback` and starts with it next time; when the default
+works again the file is removed. A backend forced with `WGPU_BACKEND` is
+never remembered.
+
+### Idle
+
+Command: start `patina .`, wait 3 s, sample `/proc/<pid>/stat` and
+`status` over 10 s with no input.
+
+| Backend | CPU ticks in 10 s | Voluntary context switches in 10 s | RSS | PSS | Anonymous |
+|---|---|---|---|---|---|
+| Vulkan | **0** | 0 | 127 MB | 116 MB | 22.2 MB |
+| GL | **0** | 0 | 128 MB | 105 MB | 29.0 MB |
+
+Re-checked after the GL switch (with `--log-level patina_ui=trace`,
+counting frames and window events): with no input, 0 frames, 0 window
+events and 0 CPU ticks in 10 s. When the pointer moves over the window,
+frames follow input only (one run: 144 pointer events, 1 frame for a hover
+change). GL idle: RSS 129 MiB, PSS 107 MiB, anonymous 29 MiB.
+
+Idle CPU ≈ 0: the loop sleeps in `ControlFlow::Wait`; animations
+(smooth scrolling, momentum) schedule `WaitUntil` frames only while they
+run (unit test `wheel_scroll_animates_then_goes_idle`).
+
+**Idle RAM budget (< 150 MB): met at the RSS level (127–128 MB)**, still
+with little headroom; our own anonymous memory is 22–29 MB.
+
+### Build footprint
+
+| | ui-spike | patina (M3) |
+|---|---|---|
+| Unique normal dependencies (`cargo tree -e normal --prefix none \| sort -u`) | 279 | 301 (adds taffy, tracing, etcetera, …) |
+| Release binary, stripped | 11.9 MB | 15.7 MB; 16.4 MB with resvg and icons |
+
+Not measured yet in M3: keystroke-to-pixel through the toolkit (the editor
+view arrives in M4; the spike's numbers still stand), and a softbuffer CPU
+first frame (roadmap item; skipped because GL already meets the budget).
+
+## Comparison with VS Code (2026-11-28, for the README)
+
+Same machine, same day. VS Code 1.119.0 (nixpkgs build), throwaway
+profile: `code --user-data-dir $TMP/data --extensions-dir $TMP/ext
+--disable-extensions --disable-telemetry --disable-workspace-trust
+--new-window .`, with `settings.json` turning off telemetry, updates,
+experiments, the startup editor and AI features. No extensions installed.
+Patina: release build, GL default, `patina .`.
+
+| Metric | Method | Patina | VS Code |
+|---|---|---|---|
+| Startup | Patina: `bench-startup.sh` (first frame presented + GPU done). VS Code: `--prof-append-timers` (its own "workbench ready" timer, measured from process start), 6 runs | 81 ms p50 | 1446 ms first run; 817–851 ms warm (median ~838 ms) |
+| Processes | process tree of the main process, 15 s after launch | 1 | 10 (main, 5 zygote-forked: renderer/GPU/…, network service, and three Node utility processes: shared process, file watcher, **extension host**) |
+| Memory | sum over the tree of `smaps_rollup` | PSS 107 MiB, anonymous 29 MiB, RSS 129 MiB | PSS 774 MiB, anonymous 574 MiB, RSS sum 1.33 GiB (double-counts shared pages) |
+| Idle CPU | `/proc/<pid>/stat` utime+stime over 10 s, summed | 0 ticks | 0 ticks |
+| On disk | stripped binary vs the store path | 16.4 MB | 632 MB |
+
+The extension host was identified by its `VSCODE_ESM_ENTRYPOINT`
+(`vs/workbench/api/node/extensionHostProcess`); VS Code starts it even
+with `--disable-extensions` and no extensions installed. VSCodium was not
+measured (not installed); it is built from the same source.
+
+Caveat: Patina is a preview shell, not a full editor; re-measure both at
+the end of Phase 1 (M10) and update the README.
+
 ## Startup, measured externally (M1, from 2026-11-28)
 
 Command: `scripts/bench-startup.sh -n N [-- CMD]`. Wall time from just

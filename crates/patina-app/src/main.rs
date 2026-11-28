@@ -1,7 +1,9 @@
 //! `patina` entry point.
 
 use patina_app::cli::{self, Parsed};
-use patina_app::{logging, paths::Paths, resolve_target};
+use patina_app::{Target, logging, paths::Paths, resolve_target};
+use patina_workbench::ui::{self, FontInit, GpuInit, RunOptions};
+use patina_workbench::{Shell, ShellConfig};
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,6 +31,20 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let paths = match Paths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("patina: cannot determine config directories: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // GPU bring-up and font discovery dominate startup (docs/perf.md), so
+    // they start on their own threads before anything else.
+    // Only written when the default backend failed (see patina_ui::gpu).
+    let backend_file = paths.state.join("gpu-fallback");
+    let gpu = GpuInit::spawn(ui::read_backend_pref(&backend_file));
+    let fonts = FontInit::spawn();
 
     let filter_src = args
         .log_filter
@@ -40,13 +56,6 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("patina: {e}");
             return ExitCode::from(2);
-        }
-    };
-    let paths = match Paths::resolve() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("patina: cannot determine config directories: {e}");
-            return ExitCode::FAILURE;
         }
     };
     let log_file = logging::init(filter, &paths.logs());
@@ -61,16 +70,65 @@ fn main() -> ExitCode {
         }
     };
     let init = t0.elapsed();
-    tracing::info!(?target, init_ms = init.as_secs_f64() * 1e3, "ready");
+    tracing::info!(?target, init_ms = init.as_secs_f64() * 1e3, "initialised");
 
-    if args.startup_report {
-        // M1: "ready" means initialised; from M3 on, the first presented frame.
-        println!("startup_init_ms={:.3}", init.as_secs_f64() * 1e3);
-        println!("startup_ready_epoch_ns={}", epoch_ns());
-        return ExitCode::SUCCESS;
+    let folder = match &target {
+        Target::Empty => None,
+        Target::Folder(p) => Some(p.clone()),
+        Target::File(p) | Target::NewFile(p) => p.parent().map(|d| d.to_path_buf()),
+    };
+    let title = match &target {
+        Target::Empty => "Patina".to_owned(),
+        Target::Folder(p) | Target::File(p) | Target::NewFile(p) => format!(
+            "{} — Patina",
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string())
+        ),
+    };
+
+    let report = args.startup_report;
+    let mut opts = RunOptions::new(title);
+    opts.gpu = gpu;
+    opts.fonts = Some(fonts);
+    opts.started = t0;
+    // Until settings exist (M5): PATINA_THEME=light|dark.
+    if std::env::var("PATINA_THEME").is_ok_and(|t| t.eq_ignore_ascii_case("light")) {
+        opts.theme = ui::theme::Theme::verdigris_light();
     }
-
-    // The window arrives with the UI toolkit (milestone M3).
-    tracing::warn!("no UI yet: Patina is in Phase 1, milestone M1; see docs/roadmap.md");
-    ExitCode::SUCCESS
+    opts.exit_after_first_frame = report;
+    opts.on_first_frame = Some(Box::new(move |r| {
+        // Remember a backend only when the default failed, so the failed
+        // attempt is not repeated on every start; otherwise forget it.
+        if r.remember_backend {
+            if r.backend_is_default {
+                let _ = std::fs::remove_file(&backend_file);
+            } else if let Some(dir) = backend_file.parent()
+                && std::fs::create_dir_all(dir).is_ok()
+            {
+                let _ = std::fs::write(&backend_file, r.backend);
+            }
+        }
+        if report {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+            // "Ready" means the first frame was presented and the GPU
+            // finished it.
+            println!("startup_init_ms={:.3}", ms(init));
+            println!("startup_window_ms={:.2}", ms(r.window_created));
+            println!("startup_gpu_ms={:.2}", ms(r.gpu_ready));
+            println!("startup_fonts_joined_ms={:.2}", ms(r.fonts_ready));
+            println!("startup_first_frame_ms={:.2}", ms(r.first_frame));
+            println!("startup_backend={}", r.backend);
+            println!("startup_present_mode={}", r.present_mode);
+            println!("startup_ready_epoch_ns={}", epoch_ns());
+        }
+    }));
+    match ui::run(Shell::new(ShellConfig { folder }), opts) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            eprintln!("patina: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }

@@ -109,25 +109,40 @@ startup) come first.
   `Editor::move_lines`); visual columns count wide CJK chars as one column;
   UTF-16 files without a BOM are detected as binary
 
-#### M3: UI toolkit (`patina-ui`), the largest and riskiest milestone
-- [ ] **ADR 0003: widget architecture.** Retained widget tree vs. a
-      view-function + diffing model; how state, events and invalidation
-      flow; layout with `taffy` (MIT) vs. our own. Write it before coding
-- [ ] GPU bring-up per `docs/perf.md`: one backend with fallback, init on
-      a thread from `main()`, remember the last good adapter/backend.
-      Measure GL-first and a softbuffer first frame, then pick one
-- [ ] Renderer from the spike: quads with rounded corners and borders,
-      text, clipping, layers, icons (SVG or icon font, see open decisions)
-- [ ] No continuous redraw: frames only on input, animation or async
-      results; damage-region tracking. Idle CPU ≈ 0 is a test
-- [ ] Input routing, focus and focus ring, keyboard navigation, pointer
-      capture, hover and cursor icons, scrolling containers with momentum
-- [ ] Widgets: label, button, text input (single line, IME-capable),
-      virtualised list and tree, tabs, split panes, popup/menu, tooltip
-- [ ] Accessibility: every widget maps to AccessKit nodes; verify with
-      Orca. Design full-document exposure for the editor (ADR 0001 risk)
-- [ ] Theme tokens (`patina-theme`): colors, spacing, radii, type scale,
-      motion. Own "Verdigris" dark and light themes, WCAG AA checked
+#### M3: UI toolkit (`patina-ui`) ✅
+- [x] **ADR 0003: widget architecture** (`docs/adr/0003-widget-architecture.md`,
+      accepted): retained tree, taffy flexbox, events down-then-bubble,
+      action queue, explicit invalidation, plain `Scene` display list
+- [x] GPU bring-up: one backend at a time; **GL first on Linux (D5)**,
+      Vulkan as the fallback (on an early thread when preferred); surface
+      config and resize; a fallback backend is remembered in
+      `$state/gpu-fallback`. 80 ms p50 to first frame (budget met)
+- [x] Renderer: instanced SDF quads with rounded corners, inner borders and
+      per-instance clip rectangles; glyphon text with the content-addressed
+      shaped-line cache keyed by (style, text); layers (base, overlay,
+      popup); font faces warmed on the font thread
+- [x] Icons: Lucide subset (D1) in `assets/icons/lucide/`, rasterised with
+      resvg into the glyph atlas as tinted masks; in buttons and list rows
+- [x] No continuous redraw: frames only on input, animation (`WaitUntil`
+      pacing at the monitor refresh rate) or async results (`Proxy`).
+      Measured: 0 frames and 0 CPU ticks in 10 s without input; unit-tested
+- [x] Input routing (hit test → bubble), focus and keyboard-only focus
+      ring, Tab / Shift+Tab, pointer capture, hover enter/leave, cursor
+      icons, scroll containers with smooth wheel scrolling and momentum
+- [x] Widgets: label, button (with icon), single-line text input (IME,
+      word motions, mouse and double-click selection), scroll view,
+      virtualised list
+- [x] AccessKit nodes for every widget (roles, labels, bounds, focus,
+      Focus/Click actions, list rows as virtual children with position/size
+      of set, input value + selection via a text run)
+- [x] Theme tokens (`patina-theme`): colors, spacing, radii, type scale,
+      motion; own "Verdigris" dark and light themes, WCAG AA as unit tests
+- Moved out of M3 (built when first needed): virtualised tree, tabs, split
+  panes, popup/menu, tooltip, text wrapping, scroll-into-view on Tab,
+  horizontal scrolling and scrollbar dragging → **M5/M6**; full-document
+  accessibility for the editor → **M4**; Orca verification and partial
+  present (damage is already tracked) → **M10**. Dropped: a softbuffer
+  first frame (GL meets the startup budget)
 
 #### M4: Editor view (`patina-editor`)
 - [ ] Rendering from `patina-text`: multiple carets and selections,
@@ -140,6 +155,8 @@ startup) come first.
       primary selection; multicursor copy/paste semantics as in VS Code
 - [ ] Shaping ahead of the scroll direction on a worker; style-aware line
       cache. Re-measure the keystroke and 100 MB scroll benches
+- [ ] Accessibility (moved from M3): design and implement full-document
+      exposure for the editor in AccessKit (not only visible lines)
 
 #### M5: Workbench shell (`patina-workbench`)
 - [ ] Layout: activity bar, side bar, editor groups (split, drag tabs),
@@ -151,6 +168,11 @@ startup) come first.
 - [ ] Settings: JSONC user/workspace `settings.json` (`jsonc-parser`, MIT),
       a schema registry for core settings, import of VS Code
       `settings.json` and `keybindings.json`
+- [ ] Toolkit widgets moved from M3 (`patina-ui`): tabs, split panes,
+      popup/menu, tooltip, virtualised tree (also used by M6), text
+      wrapping in labels, scroll focused widgets into view on Tab,
+      horizontal scrolling, scrollbar dragging. Replace the M3 preview
+      shell and the `PATINA_THEME` override with real settings
 
 #### M6: Workspace (`patina-workspace`)
 - [ ] Open folder, file tree (virtualised) honouring `.gitignore`
@@ -206,15 +228,21 @@ startup) come first.
 - [ ] Re-check the advisory ignores in `deny.toml`
 - [ ] Retire `spikes/ui-spike`, and `spikes/gpui-hello` unless still useful
 - [ ] Phase 1 summary for the maintainer, then plan Phase 2
+- [ ] Moved from M3: verify the AccessKit tree with Orca; partial present
+      using the tracked damage regions (only if profiling shows a need);
+      re-check D5 (GL default) on other GPUs; re-measure Patina vs VS Code
+      / VSCodium and update the README numbers
+
 
 ### Open decisions for Phase 1 (maintainer)
 
 | # | Decision | Needed by | Proposed default |
 |---|---|---|---|
-| D1 | Icon set, and mapping extension codicon *names* to our glyphs | M3 | Lucide (ISC), name mapping allowed |
+| D1 | Icon set, and mapping extension codicon *names* to our glyphs | M3 | **Decided:** Lucide (ISC), subset bundled; name mapping allowed |
 | D2 | Fuzzy matcher license: `nucleo` is MPL-2.0 (file-level copyleft), not in `deny.toml`'s allow-list | M5/M6 | Keep MPL out: use `frizbee` (MIT) or write our own |
 | D3 | Bundled coding font, or system monospace only | M3 | Bundle one OFL font (e.g. JetBrains Mono) as a fallback; the system font stays the default |
 | D4 | Language servers are never downloaded automatically, only found on `PATH` or configured | M8 | Yes (follows the network rule) |
+| D5 | Default GPU backend on Linux: Vulkan (198 ms to first frame here) or GL (81 ms) | M3/M10 | **Decided:** GL first, Vulkan as the fallback. Revisit in M10 if GL frame times or driver bugs disappoint |
 
 ### Risks
 
