@@ -9,9 +9,36 @@ use std::io;
 use std::ops::Range;
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
+/// Lines `start..start + old_len` were replaced by `start..start + new_len`
+/// (line indices before and after one primitive edit). Views use these to
+/// update per-line caches (soft wrap) without rescanning the buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineEdit {
+    pub start: usize,
+    pub old_len: usize,
+    pub new_len: usize,
+}
+
+/// Edits recorded since the last [`Buffer::take_line_edits`]. Past this
+/// many the log only says "everything changed".
+const MAX_LINE_EDITS: usize = 4096;
+
+/// What changed since the last [`Buffer::take_line_edits`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LineEdits {
+    #[default]
+    None,
+    /// In order; each one's line indices refer to the buffer after the
+    /// previous ones.
+    Some(Vec<LineEdit>),
+    /// Too many to list: treat every line as changed.
+    All,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Buffer {
     rope: Rope,
+    edits: LineEdits,
 }
 
 impl Buffer {
@@ -23,6 +50,7 @@ impl Buffer {
     pub fn from_str(text: &str) -> Self {
         Self {
             rope: Rope::from_str(text),
+            edits: LineEdits::None,
         }
     }
 
@@ -31,11 +59,15 @@ impl Buffer {
     pub fn from_reader(reader: impl io::Read) -> io::Result<Self> {
         Ok(Self {
             rope: Rope::from_reader(reader)?,
+            edits: LineEdits::None,
         })
     }
 
     pub(crate) fn from_builder(b: RopeBuilder) -> Self {
-        Self { rope: b.finish() }
+        Self {
+            rope: b.finish(),
+            edits: LineEdits::None,
+        }
     }
 
     pub fn rope(&self) -> &Rope {
@@ -59,11 +91,50 @@ impl Buffer {
     }
 
     pub fn insert(&mut self, char_idx: usize, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let before = self.edit_span(char_idx..char_idx);
         self.rope.insert(char_idx, text);
+        self.log_edit(before);
     }
 
     pub fn remove(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        let before = self.edit_span(range.clone());
         self.rope.remove(range);
+        self.log_edit(before);
+    }
+
+    /// The lines an edit of `range` affects, before it happens: `(first,
+    /// count, total lines)`. Starts one line early, so a `\r` + `\n`
+    /// joining or splitting at a line start is covered.
+    fn edit_span(&self, range: Range<usize>) -> (usize, usize, usize) {
+        let first = self.rope.char_to_line(range.start).saturating_sub(1);
+        let last = self.rope.char_to_line(range.end);
+        (first, last - first + 1, self.rope.len_lines())
+    }
+
+    fn log_edit(&mut self, (start, old_len, lines_before): (usize, usize, usize)) {
+        let delta = self.rope.len_lines() as isize - lines_before as isize;
+        let e = LineEdit {
+            start,
+            old_len,
+            new_len: (old_len as isize + delta) as usize,
+        };
+        match &mut self.edits {
+            LineEdits::All => {}
+            LineEdits::None => self.edits = LineEdits::Some(vec![e]),
+            LineEdits::Some(v) if v.len() >= MAX_LINE_EDITS => self.edits = LineEdits::All,
+            LineEdits::Some(v) => v.push(e),
+        }
+    }
+
+    /// Returns and clears the edits recorded since the last call.
+    pub fn take_line_edits(&mut self) -> LineEdits {
+        std::mem::take(&mut self.edits)
     }
 
     pub fn char_to_line(&self, char_idx: usize) -> usize {
@@ -307,6 +378,45 @@ impl std::fmt::Display for Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Applying the logged edits to a per-line copy of the old text gives
+    /// the new lines.
+    #[test]
+    fn line_edit_log_tracks_lines() {
+        type Edit = (usize, usize, &'static str);
+        let cases: &[(&str, &[Edit])] = &[
+            ("a\nb\nc", &[(2, 2, "X\nY\n")]),
+            ("a\nb\nc", &[(0, 4, "")]),
+            ("a\r\nb", &[(1, 2, "")]),
+            ("a\rb", &[(2, 2, "\n")]),
+            ("", &[(0, 0, "x\n\ny"), (1, 3, "")]),
+            ("ab\ncd\nef", &[(4, 4, "\n\n"), (0, 1, "Z"), (8, 10, "q")]),
+        ];
+        for (text, edits) in cases {
+            let mut b = Buffer::from_str(text);
+            let mut lines: Vec<String> = (0..b.len_lines()).map(|l| b.line_text(l)).collect();
+            for &(s, e, ins) in edits.iter() {
+                b.remove(s..e);
+                b.insert(s, ins);
+            }
+            let LineEdits::Some(log) = b.take_line_edits() else {
+                panic!("edits logged")
+            };
+            // Replay with the *final* text for touched lines: every line the
+            // log does not cover must be unchanged.
+            for e in &log {
+                let repl: Vec<String> = vec![String::from("?"); e.new_len];
+                lines.splice(e.start..e.start + e.old_len, repl);
+            }
+            assert_eq!(lines.len(), b.len_lines(), "{text:?}");
+            for (i, l) in lines.iter().enumerate() {
+                if l != "?" {
+                    assert_eq!(*l, b.line_text(i), "{text:?} line {i}");
+                }
+            }
+            assert_eq!(b.take_line_edits(), LineEdits::None);
+        }
+    }
 
     #[test]
     fn line_helpers() {

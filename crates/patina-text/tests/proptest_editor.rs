@@ -310,6 +310,47 @@ proptest! {
         }
     }
 
+    /// The line-edit log covers every changed line: replaying it on the
+    /// old line list (marking replaced lines) leaves exactly the unchanged
+    /// lines in place, for edits, undo and redo alike.
+    #[test]
+    fn line_edit_log_covers_changes(
+        text in text_strategy(30),
+        raw in proptest::collection::vec((0usize..60, 0usize..60), 1..4),
+        ops in proptest::collection::vec(op_strategy(), 1..20),
+    ) {
+        let mut e = editor_with(&text, &raw);
+        e.take_line_edits();
+        for op in ops {
+            let b = e.buffer();
+            let mut lines: Vec<Option<String>> =
+                (0..b.len_lines()).map(|l| Some(b.line_text(l))).collect();
+            run(&mut e, &op);
+            match e.take_line_edits() {
+                patina_text::LineEdits::None => {
+                    let b = e.buffer();
+                    let now: Vec<Option<String>> =
+                        (0..b.len_lines()).map(|l| Some(b.line_text(l))).collect();
+                    prop_assert_eq!(&lines, &now, "unlogged change by {:?}", op);
+                }
+                patina_text::LineEdits::All => {}
+                patina_text::LineEdits::Some(log) => {
+                    for le in log {
+                        prop_assert!(le.start + le.old_len <= lines.len());
+                        lines.splice(le.start..le.start + le.old_len, vec![None; le.new_len]);
+                    }
+                    let b = e.buffer();
+                    prop_assert_eq!(lines.len(), b.len_lines());
+                    for (i, l) in lines.iter().enumerate() {
+                        if let Some(l) = l {
+                            prop_assert_eq!(l, &b.line_text(i), "line {} after {:?}", i, op);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Navigating the undo tree always reproduces the exact text recorded
     /// for that state, across branches and typing groups.
     #[test]

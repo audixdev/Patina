@@ -388,3 +388,45 @@ fn line_moves_never_fuse_cr_and_lf() {
     assert_eq!(e.buffer().to_string(), before);
     assert_eq!(e.buffer().len_lines(), 4);
 }
+
+#[test]
+fn paste_lines_goes_above_the_caret_line() {
+    let mut e = Editor::new(Buffer::from_str("one\ntwo\n"));
+    e.line_ending = LineEnding::Lf;
+    e.set_caret(5); // "t|wo"
+    e.paste_lines("copied\n");
+    assert_eq!(e.buffer().to_string(), "one\ncopied\ntwo\n");
+    assert_eq!(e.primary().head, 12, "caret stays after the t");
+    // Without a trailing newline one is added.
+    e.set_caret(0);
+    e.paste_lines("x");
+    assert_eq!(e.buffer().to_string(), "x\none\ncopied\ntwo\n");
+    // A selection is replaced like a normal paste.
+    e.set_selections(Selections::single(Selection::new(0, 1)));
+    e.paste_lines("y\n");
+    assert_eq!(e.buffer().to_string(), "y\n\none\ncopied\ntwo\n");
+}
+
+#[test]
+fn paste_lines_spreads_one_line_per_caret() {
+    let mut e = Editor::new(Buffer::from_str("a\nb\n"));
+    e.line_ending = LineEnding::Lf;
+    e.set_selections(Selections::new(
+        vec![Selection::caret(0), Selection::caret(2)],
+        0,
+    ));
+    e.paste_lines("1\n2\n");
+    assert_eq!(e.buffer().to_string(), "1\na\n2\nb\n");
+    assert!(e.undo());
+    assert_eq!(e.buffer().to_string(), "a\nb\n");
+    assert!(matches!(e.take_line_edits(), LineEdits::Some(_)));
+}
+
+#[test]
+fn column_select_visual_past_line_ends() {
+    let mut e = Editor::new(Buffer::from_str("abcdef\nab\nabcdef"));
+    e.column_select_visual((0, 4), (2, 6));
+    let r: Vec<_> = e.selections().iter().map(|s| s.range()).collect();
+    assert_eq!(r, vec![4..6, 9..9, 14..16]);
+    assert_eq!(e.selections().primary_index(), 2);
+}

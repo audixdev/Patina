@@ -103,6 +103,11 @@ impl Editor {
         &self.history
     }
 
+    /// Which lines changed since the last call (see [`Buffer::take_line_edits`]).
+    pub fn take_line_edits(&mut self) -> crate::LineEdits {
+        self.buffer.take_line_edits()
+    }
+
     /// Incremented on every content change.
     pub fn revision(&self) -> u64 {
         self.revision
@@ -230,6 +235,17 @@ impl Editor {
         let (al, ac) = b.char_to_line_col(anchor);
         let (hl, hc) = b.char_to_line_col(head);
         let (av, hv) = (b.visual_col(al, ac, tab), b.visual_col(hl, hc, tab));
+        self.column_select_visual((al, av), (hl, hv));
+    }
+
+    /// Box selection between `(line, visual column)` corners. Columns may
+    /// lie past a line's end (mouse box selection); each line's selection
+    /// is clamped to it.
+    pub fn column_select_visual(&mut self, (al, av): (usize, usize), (hl, hv): (usize, usize)) {
+        let tab = self.indent.tab_size;
+        let b = &self.buffer;
+        let last = b.len_lines() - 1;
+        let (al, hl) = (al.min(last), hl.min(last));
         let lines: Vec<usize> = if al <= hl {
             (al..=hl).collect()
         } else {
@@ -345,6 +361,49 @@ impl Editor {
             }
         }
         self.insert(text);
+    }
+
+    /// Paste of text that Copy took from empty selections (whole lines, see
+    /// [`Editor::clipboard_text`]): it goes above each caret's line and the
+    /// carets stay where they are in their lines, as in VS Code. With one
+    /// line per caret, each caret's line gets its own. If anything is
+    /// selected this is a normal [`Editor::paste`].
+    pub fn paste_lines(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if !self.selections.iter().all(Selection::is_empty) {
+            return self.paste(text);
+        }
+        let le = self.line_ending.as_str();
+        let with_eol = |t: &str| {
+            if t.ends_with(['\n', '\r']) {
+                t.to_owned()
+            } else {
+                format!("{t}{le}")
+            }
+        };
+        let b = &self.buffer;
+        let lines: Vec<usize> = self
+            .selections
+            .iter()
+            .map(|s| b.char_to_line(s.head))
+            .collect();
+        let pieces: Vec<&str> = text.split_inclusive('\n').collect();
+        let spread = lines.len() > 1 && pieces.len() == lines.len();
+        let mut seen = BTreeSet::new();
+        let changes = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| seen.insert(**l))
+            .map(|(i, &l)| {
+                let t = if spread { pieces[i] } else { text };
+                Change::insert(b.line_to_char(l), with_eol(t))
+            })
+            .collect();
+        self.apply(changes, EditKind::Other, |cs, before, _| {
+            before.transform(|s| Selection::caret(cs.map(s.head, Assoc::After)))
+        });
     }
 
     /// Enter: line ending plus the current line's indentation (up to the
