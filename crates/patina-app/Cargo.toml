@@ -1,0 +1,22 @@
+[package]
+name = "patina-app"
+description = "The patina binary: CLI, startup orchestration, paths and logging"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "patina"
+path = "src/main.rs"
+
+[dependencies]
+patina-workbench.workspace = true
+etcetera.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

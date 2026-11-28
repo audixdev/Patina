@@ -22,7 +22,24 @@ for every number.
 | Open + scroll 100 MB file | no freeze | Load 173 ms off the UI thread; window shown first. Worst-case page-jump scroll p99 7.8 ms/frame | Met for the spike |
 | Lazy extension host | starts only on activation | Verified: no process until the first command; 28–30 ms to ready | Met |
 
-## Startup
+## Startup, measured externally (M1, from 2026-11-28)
+
+Command: `scripts/bench-startup.sh -n N [-- CMD]`. Wall time from just
+before `exec` to the program's ready line, measured by the shell
+(`$EPOCHREALTIME`), so it includes exec, dynamic loading and runtime setup.
+The first run is reported separately. This is the method for all startup
+numbers from Phase 1 on.
+
+| Command | First run | Warm p50 / p90 |
+|---|---|---|
+| `patina --startup-report` (M1: args, paths, logging with file rotation; no window yet; `startup_init_ms` ≈ 0.14 ms in-process) | 1.50 ms | 1.45 / 1.51 ms (n = 19) |
+| `ui-spike --exit-after-first-frame` (Vulkan) | 553 ms (after rebuild) | 213 / 224 ms (n = 7) |
+| `ui-spike --exit-after-first-frame` (`WGPU_BACKEND=gl`) | 108 ms | 79 / 82 ms (n = 7) |
+
+So the non-UI part of startup costs ~1.5 ms; the budget question is
+entirely GPU bring-up (M3).
+
+## Startup, measured in-process (Phase 0)
 
 Command: `cargo run -p ui-spike --release -- --exit-after-first-frame`
 (prints a phase breakdown; `SPIKE_TRACE=1` adds per-step timings;

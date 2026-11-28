@@ -70,14 +70,14 @@ Each milestone ends with tests green, clippy/deny clean, and its numbers
 in `docs/perf.md`. The order is chosen so the riskiest pieces (UI toolkit,
 startup) come first.
 
-#### M1: Foundations
-- [ ] Raise workspace `rust-version` to 1.95 (gix, notify and tree-sitter
+#### M1: Foundations ✅
+- [x] Raise workspace `rust-version` to 1.95 (gix, notify and tree-sitter
       need ≥ 1.90; resolver 3 then picks crates compatible with our
       toolchain, e.g. `grep-*` 0.1.18 needs 1.96). Update `CLAUDE.md`
-- [ ] Crate skeletons per the layout above; move `rpc` into `patina-rpc`
-- [ ] `patina` binary: CLI (`patina [PATH]`), XDG config/data/cache dirs,
+- [x] Crate skeletons per the layout above; move `rpc` into `patina-rpc`
+- [x] `patina` binary: CLI (`patina [PATH]`), XDG config/data/cache dirs,
       `tracing` logging to stderr and a log file (local only)
-- [ ] Startup harness script (`scripts/bench-startup.sh`): N cold/warm
+- [x] Startup harness script (`scripts/bench-startup.sh`): N cold/warm
       runs, median and p90, machine info. Used for every startup number
 
 #### M2: Text model (`patina-text`)

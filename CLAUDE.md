@@ -63,13 +63,25 @@ Known pitfalls:
   strips it; without that, binaries link against the wrong glibc.
 
 Repository layout:
-- `crates/` — Rust workspace crates (`patina-text`, `patina-exthost`, …).
+- `crates/` — Rust workspace crates. Dependency direction (see
+  `docs/roadmap.md`, Phase 1 crate layout): `patina-app` (the `patina`
+  binary) → `patina-workbench` → `patina-editor`/`patina-workspace`/
+  `patina-lsp`/`patina-terminal` → `patina-ui` → `patina-theme`;
+  `patina-text`, `patina-syntax`, `patina-rpc` (shared JSON-RPC framing),
+  `patina-exthost`.
+- `scripts/` — `bench-startup.sh` (the external startup timer used for every
+  startup number in `docs/perf.md`).
 - `exthost/` — Node extension host (plain JS, no build step yet).
 - `spikes/` — throwaway Phase 0 experiments; not shipped.
 - `docs/` — ADRs, roadmap, perf, compat, design notes.
 
+Runtime directories: XDG on Linux (`~/.config/patina`, `~/.local/state/patina/logs`, …).
+Set `PATINA_HOME=<dir>` to keep everything under one directory; use it in
+tests and when running the binary from agents, so real user dirs stay
+untouched.
+
 Dev environment: `nix-shell` (see `shell.nix`) provides Rust, cargo-deny,
-Node and the Wayland/X11/Vulkan libraries. Outside Nix: stable Rust ≥ 1.85,
+Node and the Wayland/X11/Vulkan libraries. Outside Nix: stable Rust ≥ 1.95,
 Node ≥ 20, and your distro's wayland/xkbcommon/vulkan dev packages.
 
 ## Performance budgets
@@ -116,6 +128,8 @@ Never claim a budget is met without a measurement.
 nix-shell --run "cargo test --workspace"
 nix-shell --run "cargo clippy --workspace --all-targets -- -D warnings"
 nix-shell --run "cargo deny check"
+nix-shell --run "cargo run -p patina-app -- PATH"      # the patina binary
+nix-shell --run "scripts/bench-startup.sh -n 20"       # startup benchmark (build --release first)
 nix-shell --run "cargo run -p ui-spike --release"      # Phase 0 UI spike
 nix-shell --run "cargo run -p exthost-spike"           # Phase 0 ext host spike
 ```

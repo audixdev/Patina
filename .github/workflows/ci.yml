@@ -41,6 +41,12 @@ jobs:
       - run: cargo test --workspace
         env:
           PROPTEST_CASES: "2048"
+      - name: patina binary smoke test
+        env:
+          PATINA_HOME: ${{ runner.temp }}/patina-home
+        run: |
+          cargo run -q -p patina-app -- --version
+          cargo run -q -p patina-app -- --startup-report .
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
