@@ -33,6 +33,9 @@ pub struct Colors {
     pub editor_bg: Color,
     pub gutter_bg: Color,
     pub current_line: Color,
+    /// Line numbers in the gutter, and the caret lines' numbers.
+    pub line_number: Color,
+    pub line_number_active: Color,
     /// Hairline separators between regions.
     pub border: Color,
     /// Text.
@@ -49,6 +52,8 @@ pub struct Colors {
     /// Keyboard focus ring. At least 3:1 against the surfaces it sits on.
     pub focus_ring: Color,
     pub selection: Color,
+    /// Selection in an unfocused editor.
+    pub selection_inactive: Color,
     pub input_bg: Color,
     /// Border of inputs. At least 3:1 against `input_bg` (WCAG 1.4.11).
     pub input_border: Color,
@@ -195,6 +200,7 @@ mod tests {
             ("button_bg_hover", c.button_bg_hover),
             ("button_bg_pressed", c.button_bg_pressed),
             ("current_line", c.current_line),
+            ("selection_inactive", c.selection_inactive),
         ] {
             let t = contrast_ratio(c.text, bg);
             assert!(t >= AA_TEXT, "{}: text on {name} = {t:.2}", theme.name);
@@ -216,6 +222,13 @@ mod tests {
             );
             let a = contrast_ratio(c.caret, bg);
             assert!(a >= AA_NON_TEXT, "{}: caret on {name} = {a:.2}", theme.name);
+        }
+        for (name, fg) in [
+            ("line_number", c.line_number),
+            ("line_number_active", c.line_number_active),
+        ] {
+            let r = contrast_ratio(fg, c.gutter_bg);
+            assert!(r >= AA_TEXT, "{}: {name} on gutter = {r:.2}", theme.name);
         }
         let b = contrast_ratio(c.input_border, c.input_bg);
         assert!(b >= AA_NON_TEXT, "{}: input border = {b:.2}", theme.name);

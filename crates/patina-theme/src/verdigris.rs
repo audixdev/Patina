@@ -66,6 +66,8 @@ pub fn dark() -> Theme {
             editor_bg: c(0x171A19),
             gutter_bg: c(0x131615),
             current_line: c(0x1E2321),
+            line_number: c(0x75837D),
+            line_number_active: c(0xA8B5AE),
             border: c(0x2C3330),
             text,
             text_muted: c(0x9BA49F),
@@ -76,6 +78,7 @@ pub fn dark() -> Theme {
             accent_pressed: c(0x4DAE93),
             focus_ring: c(0xD39A5E), // copper
             selection: c(0x2B4B43),
+            selection_inactive: c(0x243A34),
             input_bg: c(0x0F1211),
             input_border: c(0x5E6A65),
             button_bg: c(0x28302D),
@@ -112,6 +115,8 @@ pub fn light() -> Theme {
             editor_bg: c(0xFAF7F0),
             gutter_bg: c(0xF3EFE6),
             current_line: c(0xF0EBDF),
+            line_number: c(0x666D68),
+            line_number_active: c(0x2F3A35),
             border: c(0xD5CEBF),
             text,
             text_muted: c(0x505B56),
@@ -122,6 +127,7 @@ pub fn light() -> Theme {
             accent_pressed: c(0x165B4B),
             focus_ring: c(0xA85F22), // copper
             selection: c(0xBEE0D5),
+            selection_inactive: c(0xDDE6E1),
             input_bg: c(0xFFFFFF),
             input_border: c(0x8A8577),
             // One step darker than the status bar so buttons read there too.
