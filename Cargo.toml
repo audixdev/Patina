@@ -24,6 +24,9 @@ patina-terminal = { path = "crates/patina-terminal" }
 patina-workbench = { path = "crates/patina-workbench" }
 patina-exthost = { path = "crates/patina-exthost" }
 ropey = "1.6"
+unicode-segmentation = "1.12"
+encoding_rs = "0.8"
+chardetng = "1"
 glyphon = "0.12"
 wgpu = "30"
 winit = "0.30"

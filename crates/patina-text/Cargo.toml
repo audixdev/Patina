@@ -10,8 +10,12 @@ publish.workspace = true
 
 [dependencies]
 ropey.workspace = true
+unicode-segmentation.workspace = true
+encoding_rs.workspace = true
+chardetng.workspace = true
 
 [dev-dependencies]
+encoding_rs.workspace = true
 proptest.workspace = true
 criterion.workspace = true
 

@@ -381,7 +381,7 @@ impl App {
     }
 
     fn gutter_w(&self) -> f32 {
-        let digits = self.editor.buffer.len_lines().to_string().len().max(3) as f32;
+        let digits = self.editor.buffer().len_lines().to_string().len().max(3) as f32;
         (digits * self.char_w + 2.0 * GUTTER_PAD) * self.scale()
     }
 
@@ -401,7 +401,7 @@ impl App {
     }
 
     fn max_scroll(&self) -> f32 {
-        let content = self.editor.buffer.len_lines() as f32 * self.line_h();
+        let content = self.editor.buffer().len_lines() as f32 * self.line_h();
         (content - self.viewport_h() + self.line_h() * 3.0).max(0.0)
     }
 
@@ -424,10 +424,10 @@ impl App {
     /// Char index under a physical-pixel position.
     fn hit_test(&mut self, pos: PhysicalPosition<f64>) -> usize {
         let lh = self.line_h();
-        let last = self.editor.buffer.len_lines() - 1;
+        let last = self.editor.buffer().len_lines() - 1;
         let line = (((pos.y as f32 + self.scroll_y) / lh).floor().max(0.0) as usize).min(last);
         let x = (pos.x as f32 - self.text_left()) / self.scale();
-        let text = self.editor.buffer.line_text(line);
+        let text = self.editor.buffer().line_text(line);
         let fs = self.fonts.as_mut().expect("fonts ready");
         let buf = self.lines.get(fs, &text);
         let col = if x <= 0.0 {
@@ -438,7 +438,7 @@ impl App {
                 None => text.chars().count(),
             }
         };
-        self.editor.buffer.line_col_to_char(line, col)
+        self.editor.buffer().line_col_to_char(line, col)
     }
 
     fn handle_key(&mut self, key: &Key, text: Option<&str>) -> bool {
@@ -448,6 +448,8 @@ impl App {
         let e = &mut self.editor;
         match key {
             Key::Named(n) => match n {
+                NamedKey::ArrowLeft if ctrl => e.move_caret(Motion::WordLeft, shift),
+                NamedKey::ArrowRight if ctrl => e.move_caret(Motion::WordRight, shift),
                 NamedKey::ArrowLeft => e.move_caret(Motion::Left, shift),
                 NamedKey::ArrowRight => e.move_caret(Motion::Right, shift),
                 NamedKey::ArrowUp => e.move_caret(Motion::Up, shift),
@@ -458,19 +460,25 @@ impl App {
                 NamedKey::End => e.move_caret(Motion::LineEnd, shift),
                 NamedKey::PageUp => e.move_caret(Motion::PageUp(page), shift),
                 NamedKey::PageDown => e.move_caret(Motion::PageDown(page), shift),
+                NamedKey::Backspace if ctrl => e.delete_word_left(),
+                NamedKey::Delete if ctrl => e.delete_word_right(),
                 NamedKey::Backspace => e.backspace(),
                 NamedKey::Delete => e.delete_forward(),
-                NamedKey::Enter => e.insert("\n"),
-                NamedKey::Tab => e.insert("    "),
-                NamedKey::Escape => {
-                    let h = e.selection.head;
-                    e.set_caret(h);
-                }
+                NamedKey::Enter => e.insert_newline(),
+                NamedKey::Tab if shift => e.outdent_lines(),
+                NamedKey::Tab => e.tab(),
+                NamedKey::Escape => e.collapse_selections(),
                 NamedKey::Space if !ctrl => e.insert(" "),
                 _ => return false,
             },
             Key::Character(c) if ctrl => match c.as_str() {
                 "a" | "A" => e.select_all(),
+                "z" if !shift => {
+                    e.undo();
+                }
+                "Z" | "z" | "y" | "Y" => {
+                    e.redo();
+                }
                 _ => return false,
             },
             _ => match text {
@@ -491,10 +499,10 @@ impl App {
         let gutter_w = self.gutter_w();
         let first = (self.scroll_y / lh).floor() as usize;
         let y_off = first as f32 * lh - self.scroll_y;
-        let n_lines = self.editor.buffer.len_lines();
+        let n_lines = self.editor.buffer().len_lines();
         let last = (first + self.visible_lines() + 2).min(n_lines);
         let (caret_line, caret_col) = self.editor.caret_line_col();
-        let sel = self.editor.selection.range();
+        let sel = self.editor.primary().range();
 
         let gpu = self.gpu.as_mut()?;
         let fs = self.fonts.as_mut()?;
@@ -507,7 +515,7 @@ impl App {
         self.lines.begin_frame();
         // Pass 1: shape everything (mutable cache access).
         let line_texts: Vec<String> = (first..last)
-            .map(|l| self.editor.buffer.line_text(l))
+            .map(|l| self.editor.buffer().line_text(l))
             .collect();
         let numbers: Vec<String> = (first..last).map(|l| (l + 1).to_string()).collect();
         for t in line_texts.iter().chain(numbers.iter()) {
@@ -529,7 +537,7 @@ impl App {
                 quads.push(Quad::new(gutter_w, y, w as f32, lh, palette::CURRENT_LINE));
             }
             // Selection highlight for the part of `sel` on this line.
-            let line_start = self.editor.buffer.line_to_char(line);
+            let line_start = self.editor.buffer().line_to_char(line);
             let line_len = text.chars().count();
             let line_end = line_start + line_len;
             if !sel.is_empty() && sel.start <= line_end && sel.end >= line_start {
@@ -712,9 +720,9 @@ impl App {
     fn push_a11y_tree(&mut self) {
         let lh = self.line_h() as f64;
         let first = (self.scroll_y as f64 / lh).floor() as usize;
-        let last = (first + self.visible_lines() + 1).min(self.editor.buffer.len_lines());
+        let last = (first + self.visible_lines() + 1).min(self.editor.buffer().len_lines());
         let texts: Vec<String> = (first..last)
-            .map(|l| self.editor.buffer.line_text(l))
+            .map(|l| self.editor.buffer().line_text(l))
             .collect();
         let left = self.text_left() as f64;
         let w = self
@@ -737,10 +745,10 @@ impl App {
             })
             .collect();
         let clamp = |pos: usize| {
-            let (l, c) = self.editor.buffer.char_to_line_col(pos);
+            let (l, c) = self.editor.buffer().char_to_line_col(pos);
             (l >= first && l < last).then_some((l, c))
         };
-        let sel = self.editor.selection;
+        let sel = self.editor.primary();
         let sel = clamp(sel.anchor).zip(clamp(sel.head));
         let update = a11y::tree(&lines, sel, (w, h));
         if let Some(a) = self.a11y.as_mut() {
@@ -801,7 +809,7 @@ impl App {
         stats("type_to_gpu_done", &self.bench.gpu_done_us);
         stats("scroll_frame_to_gpu_done", &self.bench.frame_us);
         println!("max_lines_shaped_in_one_frame={}", self.bench.max_shaped);
-        println!("buffer_lines={}", self.editor.buffer.len_lines());
+        println!("buffer_lines={}", self.editor.buffer().len_lines());
         if let Some(r) = rss_kib() {
             println!("rss_end_kib={r}");
         }
@@ -1003,8 +1011,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if self.benchmarking() {
                     // Start typing benches mid-file.
-                    let mid = self.editor.buffer.len_lines() / 2;
-                    let pos = self.editor.buffer.line_col_to_char(mid, 10);
+                    let mid = self.editor.buffer().len_lines() / 2;
+                    let pos = self.editor.buffer().line_col_to_char(mid, 10);
                     self.editor.set_caret(pos);
                     self.ensure_caret_visible();
                 }
@@ -1183,8 +1191,10 @@ fn main() {
     if let Some(path) = args.file.clone() {
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let load = move || -> std::io::Result<Buffer> {
-            let f = std::fs::File::open(&path)?;
-            Buffer::from_reader(std::io::BufReader::with_capacity(1 << 20, f))
+            // Encoding detection + streaming decode (patina-text M2).
+            patina_text::io::load(std::path::Path::new(&path), &Default::default())
+                .map(|f| f.decoded.buffer)
+                .map_err(std::io::Error::other)
         };
         if size >= LARGE_FILE {
             // Large files load off the UI thread; the window shows meanwhile.
@@ -1221,8 +1231,8 @@ fn main() {
         bench.remaining_type += 1; // keep insert/delete balanced
     }
     if args.bench_type.is_some() && !loading {
-        let mid = editor.buffer.len_lines() / 2;
-        let pos = editor.buffer.line_col_to_char(mid, 10);
+        let mid = editor.buffer().len_lines() / 2;
+        let pos = editor.buffer().line_col_to_char(mid, 10);
         editor.set_caret(pos);
     }
 

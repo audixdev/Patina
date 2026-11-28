@@ -118,17 +118,36 @@ the worst case; normal scrolling shapes a few lines per frame.
 Shaping dominates the frame. Phase 1: shape lines on a worker ahead of the
 scroll direction, and cache by (line text, style) across frames.
 
-## Text buffer microbenchmarks
+## Text model microbenchmarks
 
-Command: `cargo bench -p patina-text --bench edit`
+Command: `cargo bench -p patina-text --bench edit`. Since M2 (2026-11-28),
+every edit goes through a ChangeSet, the selection set and the undo tree.
 
-| Benchmark | Time |
-|---|---|
-| insert + backspace, mid 10k-line buffer | 325 ns |
-| backspace (fresh buffer each iteration) | 371 ns |
-| caret down, 10k lines | 957 ns |
-| read 60 visible lines as `String`s | 31.3 µs |
-| `Buffer::from_reader`, 10 MB | 6.5 ms |
+| Benchmark | Phase 0 | M2 |
+|---|---|---|
+| insert + backspace, mid 10k-line buffer | 325 ns | 1.9 µs |
+| backspace (fresh buffer each iteration) | 371 ns | 2.3 µs |
+| caret down, 10k lines | 957 ns | 1.7 µs |
+| read 60 visible lines as `String`s | 31.3 µs | 31.5 µs |
+| `Buffer::from_reader`, 10 MB | 6.5 ms | 4.3 ms |
+| `io::decode`, 10 MB UTF-8 (sniff + decode + line endings) | — | 7.9 ms |
+| `io::decode`, 10 MB windows-1252 | — | 13.7 ms |
+
+Multicursor, 20k-line buffer:
+
+| Carets | insert "x" | undo it | word right |
+|---|---|---|---|
+| 1 | 1.5 µs | 0.7 µs | — |
+| 100 | 82 µs | 58 µs | 60 µs |
+| 10,000 | 4.8 ms | 5.4 ms | 5.5 ms (8.4 ms before the ASCII grapheme fast path) |
+
+Even 10,000 carets stay under the 8 ms frame budget for the text model's
+share.
+
+End-to-end check after M2 (`ui-spike`, Vulkan): keystroke → GPU done on
+the 10k-line file p50 0.85 ms / p99 1.23 ms (Phase 0: 1.26 ms). Loading the
+100 MB file through `io::load` takes 215 ms on the background thread (Phase
+0: 173 ms with unchecked `Rope::from_reader`).
 
 ## Extension host
 

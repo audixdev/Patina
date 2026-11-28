@@ -80,19 +80,34 @@ startup) come first.
 - [x] Startup harness script (`scripts/bench-startup.sh`): N cold/warm
       runs, median and p90, machine info. Used for every startup number
 
-#### M2: Text model (`patina-text`)
-- [ ] Multicursor: selection set with normalise/merge, edits applied to
-      all selections, column (box) selection
-- [ ] Undo tree with grouping (typing runs, one multicursor edit = one
-      step), selection restore on undo; `undo`/`redo` plus tree navigation
-- [ ] Grapheme-aware motions (`unicode-segmentation`), word motions with
-      VS Code-like word separators, line operations (move/copy line,
-      indent/outdent, toggle comment hook)
-- [ ] File I/O: encoding detection (`chardetng` + `encoding_rs`), line
-      ending detection and preservation, atomic save, BOM handling,
-      read-only/large-file mode
-- [ ] Property tests for all of the above against a naive model; criterion
-      benches for multicursor edits (1, 100 and 10k carets)
+#### M2: Text model (`patina-text`) ✅
+- [x] `ChangeSet`: sorted non-overlapping replacements; apply returns the
+      inverse; O(log n) position mapping. Every edit goes through it
+- [x] Multicursor: `Selections` (normalised, primary, goal column), edits
+      on all selections, column (box) selection with visual columns,
+      add caret above/below, alt-click toggle, multi-paste spread,
+      empty-selection line copy
+- [x] Undo tree with grouping (typing/deleting runs until the caret moves,
+      Enter, or save), selection restore, `earlier`/`later` across
+      branches, modified-since-save tracking
+- [x] Grapheme-aware motions and deletion (ASCII fast path), word motions
+      with VS Code's default word separators, smart Home, Backspace to tab
+      stops, Enter keeps indentation, Tab/Shift+Tab
+- [x] Line operations: move/copy/delete lines, indent/outdent, toggle line
+      comment (prefix supplied by the caller; languages come in M7), insert
+      line above/below. Guarded against fusing a lone CR with a following
+      LF in mixed-ending files
+- [x] File I/O (`patina_text::io`): BOM / UTF-8 / chardetng detection,
+      binary detection, streaming decode, lossy-decode flag (read-only),
+      line-ending counts, encode check before writing, atomic save
+      (temp + rename + fsync, permissions kept, symlinks followed, hard
+      links rewritten in place), large-file flag
+- [x] Unit tests (49) and property tests (7 properties, run at up to 8,192
+      cases); criterion benches for 1 / 100 / 10k carets
+- Known limitations (accepted): moving a block whose last line is empty to
+  the end of the file loses that line from the selection (see
+  `Editor::move_lines`); visual columns count wide CJK chars as one column;
+  UTF-16 files without a BOM are detected as binary
 
 #### M3: UI toolkit (`patina-ui`), the largest and riskiest milestone
 - [ ] **ADR 0003: widget architecture.** Retained widget tree vs. a
