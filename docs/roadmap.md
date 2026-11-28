@@ -144,19 +144,41 @@ startup) come first.
   present (damage is already tracked) → **M10**. Dropped: a softbuffer
   first frame (GL meets the startup budget)
 
-#### M4: Editor view (`patina-editor`)
-- [ ] Rendering from `patina-text`: multiple carets and selections,
-      current line, gutter, horizontal scroll, soft wrap
-- [ ] Mouse: click, double/triple click (word/line), drag, alt-click
-      adding a caret, column selection
-- [ ] IME: pre-edit inline, candidate window placement for the primary
-      caret. Manual test matrix: fcitx5 + IBus × Wayland + X11
-- [ ] Clipboard via `arboard` (MIT/Apache; Wayland data-control) plus the
-      primary selection; multicursor copy/paste semantics as in VS Code
-- [ ] Shaping ahead of the scroll direction on a worker; style-aware line
-      cache. Re-measure the keystroke and 100 MB scroll benches
-- [ ] Accessibility (moved from M3): design and implement full-document
-      exposure for the editor in AccessKit (not only visible lines)
+#### M4: Editor view (`patina-editor`) ✅ (manual checks pending)
+- [x] Rendering from `patina-text`: multiple carets and selections,
+      current line, gutter, horizontal scroll, soft wrap (Alt+Z; rows move
+      by Up/Down; off for files over 16 MB). Tabs expanded; lines drawn up
+      to 10,000 chars (`editor.stopRenderingLineAfter`). `Buffer` logs the
+      lines each edit touches, so the wrap map updates incrementally
+- [x] Mouse: click, double/triple click (word/line) with drag by word or
+      line, drag with autoscroll, Shift+click, Alt+click adds/removes a
+      caret, Alt+drag adds a selection, column selection (Shift+Alt and
+      middle-drag), gutter click/drag selects lines
+- [x] IME: pre-edit inline at the primary caret, candidate window placed
+      at it. **Manual test matrix (fcitx5 + IBus × Wayland + X11) written
+      in `docs/manual-tests.md`, not run yet**
+- [x] Clipboard via `arboard` (MIT/Apache; Wayland data-control) as a
+      toolkit service (`EventCx::clipboard`) plus the primary selection
+      (offered on mouse/Shift selections, middle-click paste); VS Code
+      multicursor semantics: one line per caret when counts match, copy
+      without a selection copies the line and paste puts it above
+- [x] Shaping ahead of the scroll direction on a worker (own
+      `FontSystem` over a cloned font db, started lazily); the line cache
+      is keyed by (style, text). Benches re-measured through the real
+      toolkit (`patina --bench-type/--bench-scroll`): keystroke p99
+      3.0–3.7 ms, 100 MB page-jump p99 7.3–8.4 ms. Worker lowers the
+      median, not the worst-case p99. Per-span colour attributes in the
+      cache key come with highlighting (M7)
+- [x] Accessibility (moved from M3): full-document exposure through a
+      400-line window that follows the caret (design in
+      `crates/patina-editor/src/a11y.rs`); runs per display row of ≤ 200
+      chars, paragraph ends, grid character positions, word starts,
+      `SetTextSelection`. Orca check stays in M10
+- Editor commands carry VS Code command IDs (`patina_editor::Command`);
+  the built-in keymap is VS Code's Linux defaults until M5's engine
+- Left for later: Home/End by display row under wrap; Tab focus mode
+  (Ctrl+M); Ctrl+D / find (M6); save (M5/M6 commands); caret blinking
+  (off; open question); profiling the keystroke path (M10)
 
 #### M5: Workbench shell (`patina-workbench`)
 - [ ] Layout: activity bar, side bar, editor groups (split, drag tabs),
@@ -171,7 +193,8 @@ startup) come first.
 - [ ] Toolkit widgets moved from M3 (`patina-ui`): tabs, split panes,
       popup/menu, tooltip, virtualised tree (also used by M6), text
       wrapping in labels, scroll focused widgets into view on Tab,
-      horizontal scrolling, scrollbar dragging. Replace the M3 preview
+      horizontal scrolling in `ScrollView` (the editor has its own),
+      scrollbar dragging (also for the editor). Replace the M3 preview
       shell and the `PATINA_THEME` override with real settings
 
 #### M6: Workspace (`patina-workspace`)

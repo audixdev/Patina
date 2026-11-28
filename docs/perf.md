@@ -22,11 +22,76 @@ for every number.
 | Open + scroll 100 MB file | no freeze | Load 173 ms off the UI thread; window shown first. Worst-case page-jump scroll p99 7.8 ms/frame | Met for the spike |
 | Lazy extension host | starts only on activation | Verified: no process until the first command; 28–30 ms to ready | Met |
 
+M4 update: keystroke → GPU done through the real editor widget and
+toolkit is 3.0–3.7 ms p99 (met for our share), 100 MB worst-case scroll
+p99 7.3–8.4 ms, startup still 80 ms p50. See "M4: the editor view".
+
 M3 update (the real `patina` binary, not the spike): **GL is now the
 Linux default (decision D5)**, cold start to first presented frame 81 ms
 p50 (**met**; Vulkan, now only a fallback, 198 ms); idle RSS 127–129 MiB
 (met), idle CPU 0 ticks in 10 s. Details in "M3: the `patina` binary opens
 a window".
+
+## M4: the editor view in the real toolkit (2026-11-28)
+
+Machine A, uncommitted working tree on `c1a481a`, release build, GL
+backend. Present mode is **Fifo**: `--bench-*` asks for Immediate/Mailbox,
+but this GL driver only offers Fifo. Timings run from injecting the input
+until the GPU has finished the frame (`wait_idle`), as in the spike.
+Compositor latency and scan-out are not included.
+
+Files are generated (Rust-like lines, ~38 bytes each). They are a little
+denser than the spike's: 10k lines = 344 KB (spike: 497 KB), 100 MB =
+2.64M lines (spike: 2.0M).
+
+Commands (with `PATINA_HOME` set to a scratch dir):
+
+```bash
+target/release/patina --bench-type 1000 10k.rs
+target/release/patina --bench-type 1000 100mb.rs
+target/release/patina --bench-scroll 500 100mb.rs
+PATINA_NO_PREFETCH=1 target/release/patina --bench-scroll 500 100mb.rs
+scripts/bench-startup.sh -n 20
+```
+
+### Keystroke → GPU done (type `x`, then Backspace, alternating, line 1)
+
+| File | CPU → present p50 / p99 | Input → GPU done p50 / p99 / max |
+|---|---|---|
+| 10k lines, run 1 | 1.01 / 2.45 ms | 1.24 / 3.04 / 11.8 ms |
+| 10k lines, run 2 | 1.00 / 2.58 ms | 1.24 / 3.22 / 10.2 ms |
+| 100 MB, 2.64M lines | 0.95 / 2.46 ms | 1.22 / 3.67 / 9.1 ms |
+
+**Budget (< 8 ms p99): met for our share** (p99 ≤ 3.7 ms). That is slower
+than the spike (1.27 ms p99). Likely causes, not yet profiled: the
+whole widget tree is laid out and painted per keystroke (the status bar
+label changes with the caret position, which requests layout), per-row
+width measurement, and Fifo presentation. The max values (9–12 ms) are
+single outliers; the frame budget is 8 ms. Profiling is an M10 item.
+
+### Scrolling a 100 MB file (worst case: jump 1.37 viewports per frame)
+
+| Variant | Frame → GPU done p50 / p99 / max | Lines shaped ahead |
+|---|---|---|
+| Shaping ahead on the worker, run 1 | 3.69 / 8.43 / 10.6 ms | 10,670 |
+| Shaping ahead on the worker, run 2 | 3.42 / 7.27 / 10.2 ms | 11,120 |
+| `PATINA_NO_PREFETCH=1` | 5.86 / 7.81 / 9.4 ms | 0 |
+
+Loading through `io::load` on the background thread: 212–274 ms; the
+window stays responsive meanwhile. The worker lowers the median by ~40 %,
+but **not the p99**: with back-to-back page jumps (no idle time between
+frames) the UI thread often reaches a page before the worker has shaped
+it, and then shapes it itself (up to 64 lines in one frame). Normal
+scrolling moves a few rows per frame and gives the worker a page of lead.
+"No freeze" holds (worst frame 10.6 ms, nothing blocks on the load). RSS
+with the 100 MB file: ~247 MB (spike: ~243 MB).
+
+### Startup with the editor in the shell
+
+`scripts/bench-startup.sh -n 20`, empty window: first run 75.4 ms, warm
+p50 80.0 ms, p90 88.0 ms, max 89.2 ms (M3: 81 ms p50). **Still met.** The
+shaping worker and the clipboard start lazily, so neither is on the
+startup path.
 
 ## M3: the `patina` binary opens a window (2026-11-28)
 

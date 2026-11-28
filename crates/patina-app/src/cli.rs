@@ -20,6 +20,11 @@ Development:
       --startup-report      Print startup timings as key=value lines and exit
                             after the first presented frame (used by
                             scripts/bench-startup.sh)
+      --bench-type <N>      Type and delete N characters in the opened file,
+                            print keystroke-to-GPU timings and exit
+      --bench-scroll <N>    Jump 1.37 pages per frame N times, print frame
+                            timings and exit
+      --wrap                Turn on soft wrap in the editor
 
 Environment:
   PATINA_HOME   Keep config, data, cache and logs under this one directory
@@ -33,6 +38,14 @@ pub struct Args {
     pub path: Option<PathBuf>,
     pub log_filter: Option<String>,
     pub startup_report: bool,
+    pub bench: Option<(Bench, usize)>,
+    pub wrap: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bench {
+    Type,
+    Scroll,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -74,6 +87,21 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, CliErro
                 out.log_filter = Some(v);
             }
             "--startup-report" => out.startup_report = true,
+            "--wrap" => out.wrap = true,
+            "--bench-type" | "--bench-scroll" => {
+                let n = it
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| CliError(format!("{s} needs a positive count")))?;
+                let kind = if s == "--bench-type" {
+                    Bench::Type
+                } else {
+                    Bench::Scroll
+                };
+                out.bench = Some((kind, n));
+            }
             "--" => only_paths = true,
             _ if s.starts_with("--log-level=") => {
                 out.log_filter = Some(s["--log-level=".len()..].to_owned());
@@ -115,7 +143,7 @@ mod tests {
         let want = Parsed::Run(Args {
             path: Some("src".into()),
             log_filter: Some("warn".into()),
-            startup_report: false,
+            ..Args::default()
         });
         assert_eq!(p(&["--log-level", "warn", "src"]), Ok(want));
         let Ok(Parsed::Run(a)) = p(&["src", "--log-level=trace"]) else {
@@ -126,6 +154,17 @@ mod tests {
             panic!()
         };
         assert_eq!(a.log_filter.as_deref(), Some("debug"));
+    }
+
+    #[test]
+    fn bench_options() {
+        let Ok(Parsed::Run(a)) = p(&["--bench-type", "50", "f.rs", "--wrap"]) else {
+            panic!()
+        };
+        assert_eq!(a.bench, Some((Bench::Type, 50)));
+        assert!(a.wrap);
+        assert!(p(&["--bench-scroll", "0"]).is_err());
+        assert!(p(&["--bench-scroll"]).is_err());
     }
 
     #[test]

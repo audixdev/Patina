@@ -3,7 +3,7 @@
 use patina_app::cli::{self, Parsed};
 use patina_app::{Target, logging, paths::Paths, resolve_target};
 use patina_workbench::ui::{self, FontInit, GpuInit, RunOptions};
-use patina_workbench::{Shell, ShellConfig};
+use patina_workbench::{EditorBench, Shell, ShellConfig};
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -72,6 +72,10 @@ fn main() -> ExitCode {
     let init = t0.elapsed();
     tracing::info!(?target, init_ms = init.as_secs_f64() * 1e3, "initialised");
 
+    let file = match &target {
+        Target::File(p) => Some(p.clone()),
+        _ => None,
+    };
     let folder = match &target {
         Target::Empty => None,
         Target::Folder(p) => Some(p.clone()),
@@ -123,7 +127,20 @@ fn main() -> ExitCode {
             println!("startup_ready_epoch_ns={}", epoch_ns());
         }
     }));
-    match ui::run(Shell::new(ShellConfig { folder }), opts) {
+    let shell = Shell::new(ShellConfig {
+        folder,
+        file,
+        wrap: args.wrap,
+    });
+    if let Some((kind, n)) = args.bench {
+        let kind = match kind {
+            cli::Bench::Type => EditorBench::Type,
+            cli::Bench::Scroll => EditorBench::Scroll,
+        };
+        opts.bench = Some(shell.bench(kind, n));
+        opts.vsync = false;
+    }
+    match ui::run(shell, opts) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("{e}");

@@ -1,23 +1,45 @@
-//! Preview shell (pre-M5). Replaced by the real workbench layout in M5.
+//! Preview shell (pre-M5): a side bar with the folder's files, an editor
+//! (M4) and a status bar. Replaced by the real workbench layout in M5.
 
-use patina_ui::taffy::{self, Dimension, FlexDirection, LengthPercentage, Style};
+use patina_editor::EditorView;
+use patina_text::io::{LoadOptions, load};
+use patina_text::{Buffer, Editor};
+use patina_ui::event::{Event, KeyEvent, Modifiers, NamedKey, ScrollPhase};
+use patina_ui::taffy::{self, Dimension, LengthPercentage};
 use patina_ui::widgets::ListModel;
-use patina_ui::widgets::{
-    Button, Container, Label, ScrollView, Sides, TextInput, TextRole, VirtualList,
-};
-use patina_ui::{Action, ActionKind, App, Icon, Proxy, Ui, WidgetId};
+use patina_ui::widgets::{Button, Container, Label, Sides, TextRole, VirtualList};
+use patina_ui::{Action, ActionKind, App, Bench, Icon, Proxy, Ui, WidgetId};
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default)]
 pub struct ShellConfig {
     /// Folder shown in the side bar (the opened folder, or a file's parent).
     pub folder: Option<PathBuf>,
+    /// File opened in the editor at startup.
+    pub file: Option<PathBuf>,
+    /// Soft wrap on (until settings exist, M5).
+    pub wrap: bool,
 }
 
 pub enum ShellMsg {
     /// Directory entries, read on a background thread.
     Entries(Vec<String>),
+    /// A file finished loading (or failed), with the time it took.
+    Loaded(PathBuf, Result<Box<Editor>, String>, Duration),
+}
+
+/// Built-in benchmarks (`patina --bench-type N` / `--bench-scroll N`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorBench {
+    /// Alternately type a character and delete it, at the start of the file.
+    Type,
+    /// Jump 1.37 viewports per frame (every visible line is new), back to
+    /// the top at the end.
+    Scroll,
 }
 
 /// Directory entries; folders end with `/` (shown with a folder icon).
@@ -44,25 +66,33 @@ impl ListModel for DirEntries {
 #[derive(Default)]
 struct Ids {
     list: Option<WidgetId>,
-    input: Option<WidgetId>,
-    echo_button: Option<WidgetId>,
-    echo: Option<WidgetId>,
     theme_button: Option<WidgetId>,
     status: Option<WidgetId>,
+    position: Option<WidgetId>,
 }
 
 pub struct Shell {
     config: ShellConfig,
     ids: Ids,
+    /// Shared with benchmark closures.
+    editor: Rc<Cell<Option<WidgetId>>>,
+    proxy: Option<Proxy<ShellMsg>>,
     entries: Vec<String>,
+    file: Option<PathBuf>,
+    loading: bool,
 }
 
 impl Shell {
     pub fn new(config: ShellConfig) -> Self {
+        let loading = config.file.as_ref().is_some_and(|f| f.is_file());
         Self {
             config,
             ids: Ids::default(),
+            editor: Rc::new(Cell::new(None)),
+            proxy: None,
             entries: Vec::new(),
+            file: None,
+            loading,
         }
     }
 
@@ -74,6 +104,123 @@ impl Shell {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "No folder opened".into())
     }
+
+    /// A benchmark driving the editor, for [`patina_ui::RunOptions::bench`].
+    pub fn bench(&self, kind: EditorBench, steps: usize) -> Bench {
+        let slot = self.editor.clone();
+        let mut i = 0usize;
+        let (name, step): (&str, patina_ui::BenchStep) = match kind {
+            EditorBench::Type => (
+                "type",
+                Box::new(move |_ui: &Ui| {
+                    i += 1;
+                    if i > steps {
+                        return None;
+                    }
+                    slot.get()?;
+                    Some(Event::Key(if i % 2 == 1 {
+                        KeyEvent::character("x", Modifiers::NONE)
+                    } else {
+                        KeyEvent::named(NamedKey::Backspace, Modifiers::NONE)
+                    }))
+                }),
+            ),
+            EditorBench::Scroll => (
+                "scroll",
+                Box::new(move |ui: &Ui| {
+                    i += 1;
+                    if i > steps {
+                        return None;
+                    }
+                    let id = slot.get()?;
+                    let v = ui.widget::<EditorView>(id)?;
+                    let r = ui.rect(id)?;
+                    let dy = v.viewport_height() * 1.37;
+                    if v.scroll_y() + dy > v.max_scroll_y() {
+                        return Some(Event::Key(KeyEvent::named(NamedKey::Home, Modifiers::CTRL)));
+                    }
+                    Some(Event::Wheel {
+                        pos: r.center(),
+                        dx: 0.0,
+                        dy,
+                        phase: ScrollPhase::Moved,
+                        modifiers: Modifiers::NONE,
+                    })
+                }),
+            ),
+        };
+        Bench::new(name, step)
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        let Some(proxy) = self.proxy.clone() else {
+            return;
+        };
+        self.loading = true;
+        std::thread::Builder::new()
+            .name("patina-load".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let r = load(&path, &LoadOptions::default())
+                    .map(|f| {
+                        let mut e = Editor::new(f.decoded.buffer);
+                        if let Some(le) = f.decoded.line_endings.majority() {
+                            e.line_ending = le;
+                        }
+                        Box::new(e)
+                    })
+                    .map_err(|e| e.to_string());
+                proxy.send(ShellMsg::Loaded(path, r, t.elapsed()));
+            })
+            .ok();
+    }
+
+    fn update_status(&self, ui: &mut Ui) {
+        let Some(id) = self.editor.get() else { return };
+        let Some(v) = ui.widget::<EditorView>(id) else {
+            return;
+        };
+        let e = v.editor();
+        let (line, col) = e.caret_line_col();
+        let n = e.selections().len();
+        let mut pos = format!("Ln {}, Col {}", line + 1, col + 1);
+        if n > 1 {
+            pos.push_str(&format!(" ({n} selections)"));
+        }
+        if v.word_wrap() {
+            pos.push_str(" · Wrap");
+        }
+        let name = match &self.file {
+            Some(f) => format!(
+                "{}{}",
+                f.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                if e.is_modified() { " ●" } else { "" }
+            ),
+            None => "Untitled".into(),
+        };
+        let status = format!("{} › {name}", self.folder_name());
+        if let Some(s) = self.ids.status {
+            ui.update::<Label, _>(s, |l| l.set_text(status));
+        }
+        if let Some(p) = self.ids.position {
+            ui.update::<Label, _>(p, |l| l.set_text(pos));
+        }
+    }
+}
+
+/// Line comment prefix by file extension, until languages arrive (M7).
+fn comment_prefix(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let p = match ext.as_str() {
+        "rs" | "c" | "h" | "cc" | "cpp" | "hpp" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "go"
+        | "java" | "kt" | "swift" | "cs" | "dart" | "zig" | "jsonc" => "//",
+        "py" | "sh" | "bash" | "toml" | "yaml" | "yml" | "nix" | "rb" | "pl" | "r" => "#",
+        "lua" | "sql" | "hs" => "--",
+        _ => return None,
+    };
+    Some(p.into())
 }
 
 fn lp(v: f32) -> LengthPercentage {
@@ -103,29 +250,11 @@ fn zero_min() -> taffy::Size<taffy::LengthPercentageAuto> {
     }
 }
 
-const TIPS: &[&str] = &[
-    "Tab and Shift+Tab move keyboard focus; a copper ring shows where it is.",
-    "The file list is virtualised: only visible rows are shaped and drawn.",
-    "Arrow keys, Home, End and Page Up/Down move the list selection.",
-    "The text field supports IME composition, word motions and selection.",
-    "Double-click a word in the text field to select it.",
-    "Wheel scrolling is smoothed; touchpad flings coast to a stop.",
-    "Nothing redraws while you are idle: frames only follow input.",
-    "The status bar button switches between Verdigris dark and light.",
-    "Screen readers see buttons, inputs, lists and their rows via AccessKit.",
-    "Layout is flexbox (taffy); widgets live in a retained tree.",
-    "Rounded corners and borders are drawn with a distance field shader.",
-    "Text is shaped once per distinct line and cached across frames.",
-    "On Linux the GL backend starts first (fastest); Vulkan is the fallback.",
-    "Fonts are discovered on a second thread while the GPU starts.",
-    "This panel is a scroll view: its children are clipped to it.",
-    "The editor view arrives in milestone M4, the workbench in M5.",
-];
-
 impl App for Shell {
     type Message = ShellMsg;
 
     fn build(&mut self, ui: &mut Ui, proxy: Proxy<ShellMsg>) {
+        self.proxy = Some(proxy.clone());
         let t = ui.theme().clone();
         let s = t.spacing;
         let root = ui.add(Container::column().background(|c| c.window_bg));
@@ -164,63 +293,25 @@ impl App for Shell {
         );
         self.ids.list = Some(ui.add_to(side, VirtualList::new("Files", DirEntries(Vec::new()))));
 
-        // Main area.
+        // Main area: the editor (M4). An empty, untitled buffer until a
+        // file is opened.
         let main = ui.add_to(
             body,
             Container::column()
                 .background(|c| c.editor_bg)
-                .semantics(patina_ui::accesskit::Role::Main, "Welcome")
+                .semantics(patina_ui::accesskit::Role::Main, "Editor")
                 .with_style(|st| {
                     st.flex_grow = 1.0;
                     st.min_size = zero_min();
-                    st.padding = pad(s.xxl, s.xxl);
-                    st.gap = gap(s.lg);
                 }),
         );
-        ui.add_to(main, Label::new("Patina").role(TextRole::Heading));
-        ui.add_to(
-            main,
-            Label::new("A native code editor that runs VS Code extensions. Toolkit preview (M3).")
-                .muted(),
-        );
-        let row = ui.add_to(
-            main,
-            Container::row().with_style(|st| {
-                st.gap = gap(s.sm);
-                st.align_items = taffy::AlignItems::CENTER;
-            }),
-        );
-        self.ids.input = Some(
-            ui.add_to(
-                row,
-                TextInput::new()
-                    .placeholder("Type something and press Enter")
-                    .width(320.0),
-            ),
-        );
-        self.ids.echo_button = Some(ui.add_to(row, Button::new("Echo").primary()));
-        self.ids.echo = Some(ui.add_to(main, Label::new(" ")));
-
-        let tips = ui.add_to(
-            main,
-            ScrollView::new(Style {
-                flex_grow: 1.0,
-                min_size: zero_min(),
-                padding: pad(s.lg, s.md),
-                ..Default::default()
-            }),
-        );
-        let list = ui.add_to(
-            tips,
-            Container::new(Style {
-                flex_direction: FlexDirection::Column,
-                flex_shrink: 0.0,
-                gap: gap(s.sm),
-                ..Default::default()
-            }),
-        );
-        for tip in TIPS {
-            ui.add_to(list, Label::new(*tip));
+        let mut view = EditorView::new(Editor::new(Buffer::new()));
+        view.set_word_wrap(self.config.wrap);
+        let editor = ui.add_to(main, view);
+        self.editor.set(Some(editor));
+        if !self.loading {
+            // Start typing right away in an empty window.
+            ui.set_focus(Some(editor), &mut patina_ui::MonoMeasure);
         }
 
         // Status bar.
@@ -244,8 +335,22 @@ impl App for Shell {
                     .muted(),
             ),
         );
+        let right = ui.add_to(
+            status,
+            Container::row().with_style(|st| {
+                st.gap = gap(s.lg);
+                st.align_items = taffy::AlignItems::CENTER;
+            }),
+        );
+        self.ids.position = Some(ui.add_to(
+            right,
+            Label::new("Ln 1, Col 1").role(TextRole::Caption).muted(),
+        ));
         self.ids.theme_button =
-            Some(ui.add_to(status, Button::new(theme_label(&t)).icon(theme_icon(&t))));
+            Some(ui.add_to(right, Button::new(theme_label(&t)).icon(theme_icon(&t))));
+        if let Some(f) = self.config.file.clone().filter(|f| f.is_file()) {
+            self.open(f);
+        }
 
         // Read the folder off the UI thread; the window opens meanwhile.
         if let Some(dir) = self.config.folder.clone() {
@@ -293,36 +398,62 @@ impl App for Shell {
                     });
                 }
             }
-            ActionKind::Clicked | ActionKind::Submitted
-                if src == self.ids.echo_button || src == self.ids.input =>
-            {
-                let text = self
-                    .ids
-                    .input
-                    .and_then(|i| ui.widget::<TextInput>(i))
-                    .map(|t| t.text().to_owned())
-                    .unwrap_or_default();
-                if let Some(e) = self.ids.echo {
-                    let msg = if text.is_empty() {
-                        " ".to_owned()
-                    } else {
-                        format!("You typed: {text}")
-                    };
-                    ui.update::<Label, _>(e, |l| l.set_text(msg));
+            ActionKind::Activated(i) if src == self.ids.list => {
+                if let (Some(dir), Some(name)) = (&self.config.folder, self.entries.get(i))
+                    && !name.ends_with('/')
+                {
+                    let path = dir.join(name);
+                    self.open(path);
                 }
             }
-            ActionKind::SelectionChanged(i) | ActionKind::Activated(i) if src == self.ids.list => {
-                if let (Some(s), Some(name)) = (self.ids.status, self.entries.get(i)) {
-                    let text = format!("{} › {name}", self.folder_name());
-                    ui.update::<Label, _>(s, |l| l.set_text(text));
-                }
+            ActionKind::TextChanged | ActionKind::CaretMoved if src == self.editor.get() => {
+                self.update_status(ui);
             }
             _ => {}
         }
     }
 
+    fn ready(&self, _ui: &Ui) -> bool {
+        !self.loading
+    }
+
     fn message(&mut self, ui: &mut Ui, msg: ShellMsg) {
         match msg {
+            ShellMsg::Loaded(path, r, took) => {
+                self.loading = false;
+                let Some(id) = self.editor.get() else { return };
+                match r {
+                    Ok(editor) => {
+                        tracing::info!(
+                            path = %path.display(),
+                            ms = took.as_secs_f64() * 1e3,
+                            lines = editor.buffer().len_lines(),
+                            "file loaded"
+                        );
+                        let label = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let prefix = comment_prefix(&path);
+                        ui.update::<EditorView, _>(id, |v| {
+                            v.set_editor(*editor);
+                            v.set_label(label);
+                            v.comment_prefix = prefix;
+                        });
+                        self.file = Some(path);
+                        ui.set_focus(Some(id), &mut patina_ui::MonoMeasure);
+                        ui.request_paint(id);
+                        self.update_status(ui);
+                    }
+                    Err(e) => {
+                        tracing::warn!(path = %path.display(), "cannot open: {e}");
+                        if let Some(s) = self.ids.status {
+                            let text = format!("Cannot open {}: {e}", path.display());
+                            ui.update::<Label, _>(s, |l| l.set_text(text));
+                        }
+                    }
+                }
+            }
             ShellMsg::Entries(e) => {
                 self.entries = e.clone();
                 if let Some(l) = self.ids.list {

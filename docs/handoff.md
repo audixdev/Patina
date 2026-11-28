@@ -1,5 +1,91 @@
 # Handoff: project state for the next session
 
+## Latest session summary (2026-11-28, M4: editor view)
+
+**M4 is implemented; the manual checks are not run.** All uncommitted.
+fmt, clippy `-D warnings`, `cargo test --workspace` and `cargo deny check`
+pass (see the end of this section for the last run).
+
+### Done
+- `patina-editor::EditorView` (new): carets and selections (many carets,
+  only visible ones painted), current line, gutter, horizontal scroll,
+  soft wrap (Alt+Z, row-wise Up/Down/PageUp/PageDown), tab expansion,
+  long-line cut-off at 10,000 chars. Mouse: click/double/triple with
+  word/line drag, autoscroll, Shift/Alt/Shift+Alt clicks, Alt+drag,
+  middle-drag box selection, gutter line selection, middle-click paste.
+  IME pre-edit inline with the candidate window at the primary caret.
+  VS Code Linux default keys; every command has its VS Code ID
+  (`patina_editor::Command`) for M5's registry.
+- Clipboard: `patina_ui::Clipboard` service (`EventCx::clipboard`),
+  `SystemClipboard` on `arboard` (opened lazily), `MemoryClipboard` for
+  tests. Primary selection on Linux. `TextInput` got Ctrl+C/X/V.
+- Text model: `Buffer` logs which lines each edit touched (`LineEdits`;
+  property-tested at 4096 cases), `Editor::paste_lines` (VS Code
+  whole-line paste), `Editor::column_select_visual`.
+- Toolkit: shaping-ahead worker in `TextSystem` (`TextMeasure::prefetch`),
+  bench mode (`RunOptions::bench`, `App::ready`, `RunOptions::vsync`),
+  `Wheel` events carry modifiers, `A11yAction` carries action data,
+  `ActionKind::CaretMoved`, public scrollbar painters, `Rect::center`.
+- Theme tokens `line_number`, `line_number_active`, `selection_inactive`
+  (dark and light, WCAG AA tested).
+- Accessibility design + implementation: a 400-line window that follows
+  the caret (module docs of `crates/patina-editor/src/a11y.rs`).
+- Preview shell: main area is the editor; files load off the UI thread
+  (the opened file, or activate a side bar row); status bar shows
+  Ln/Col, selection count, wrap and a modified dot. `patina --wrap`.
+- `patina --bench-type N` / `--bench-scroll N`; new `docs/manual-tests.md`.
+
+### Measurements (machine A, GL, `docs/perf.md` "M4")
+- Keystroke → GPU done: p99 3.0–3.2 ms (10k lines), 3.7 ms (100 MB).
+  Budget met for our share, but **slower than the spike** (1.27 ms);
+  not profiled yet.
+- 100 MB page-jump scroll: p50 3.4–3.7 ms (5.9 ms without the worker),
+  p99 7.3–8.4 ms (7.8 ms without). The worker helps the median, not the
+  worst case.
+- Startup: 80 ms p50, unchanged.
+
+### Assumptions made (proposed defaults taken)
+- D3: no bundled font; system monospace.
+- Caret blinking stays off (no wakeups while idle).
+- Soft wrap off by default (VS Code default), unavailable above 16 MB.
+- Line comment prefix by file extension until languages exist (M7).
+- Primary selection offered on mouse selection end, non-repeat Shift
+  selections and select-all, capped at 4 M chars.
+- Tab inserts in the editor (no tab-focus mode yet), so Tab does not
+  leave the editor.
+- Accessibility: one run per display row, ≤ 200 chars; lines outside the
+  window are not exposed.
+
+### Questions for you
+1. Run the IME and clipboard rows of `docs/manual-tests.md` (fcitx5 and
+   IBus, Wayland and X11). Nothing was tried by hand this session.
+2. Keystroke p99 went from 1.3 ms (spike) to ~3 ms. Profile now, or leave
+   it to M10 as planned here?
+3. GL on this machine only offers Fifo; benches cannot turn vsync off on
+   GL. Acceptable, or should benches force Vulkan for comparability?
+4. `tree_magic_mini` (via `wl-clipboard-rs`) is MIT, but has an optional
+   GPL-data feature. It is off and deny passes; fine to keep?
+
+### Suggested commit split
+1. `patina-text: line-edit log, whole-line paste, visual column select`:
+   `crates/patina-text/`.
+2. `patina-theme: line number and inactive selection tokens`:
+   `crates/patina-theme/`.
+3. `patina-ui: clipboard service, shaping-ahead worker, bench mode`:
+   `crates/patina-ui/`, `Cargo.toml`, `Cargo.lock`.
+4. `patina-editor: editor view with carets, wrap, mouse, IME, a11y`:
+   `crates/patina-editor/`.
+5. `Open files in the editor; bench options; M4 docs`:
+   `crates/patina-workbench/`, `crates/patina-app/`, `CLAUDE.md`,
+   `docs/perf.md`, `docs/roadmap.md`, `docs/manual-tests.md`,
+   `docs/handoff.md`.
+
+Next after the manual checks: M5 (workbench shell). The older sections
+below describe M1–M3 and are still accurate, except where this summary
+says otherwise.
+
+---
+
 Updated 2026-11-28, after milestone M3. Read this first, then `CLAUDE.md`
 (the rules), then `docs/roadmap.md` (the detailed task list). Update this
 file when it goes stale.
@@ -86,12 +172,12 @@ update the README).
 |---|---|---|---|
 | D1 | Icon set | M3 | **Decided:** Lucide, subset bundled; codicon names may map to our glyphs |
 | D2 | Fuzzy matcher: `nucleo` is MPL-2.0, which `deny.toml` doesn't allow | M5/M6 | Proposed: `frizbee` (MIT) or our own |
-| D3 | Bundle a coding font, or system monospace only | M4 | Proposed: one OFL fallback, only when needed (none needed yet) |
+| D3 | Bundle a coding font, or system monospace only | M4 | Assumed in M4: system monospace only; one OFL fallback only when needed |
 | D4 | Never auto-download language servers | M8 | Proposed: yes (network rule) |
 | D5 | Default GPU backend on Linux | M3 | **Decided:** GL first, Vulkan fallback; revisit in M10 |
 | — | Node runtime packaging for the extension host | Phase 2 | Open |
 | — | Design-note ASKs: `vscode.version`, `env.machineId`, "Patina" name check | Before release | See `docs/design-notes.md` |
-| — | Caret blinking (costs two wakeups/s while a text field is focused) | M4 | Open; currently off |
+| — | Caret blinking (costs two wakeups/s while a text field is focused) | M4 | Open; still off after M4 |
 
 ## Uncommitted work at the time of writing
 

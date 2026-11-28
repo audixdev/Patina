@@ -82,7 +82,8 @@ Repository layout:
   startup number in `docs/perf.md`).
 - `exthost/` — Node extension host (plain JS, no build step yet).
 - `spikes/` — throwaway Phase 0 experiments; not shipped.
-- `docs/` — ADRs, roadmap, perf, compat, design notes.
+- `docs/` — ADRs, roadmap, perf, compat, design notes, manual test matrix
+  (`manual-tests.md`).
 
 Runtime directories: XDG on Linux (`~/.config/patina`, `~/.local/state/patina/logs`, …).
 Set `PATINA_HOME=<dir>` to keep everything under one directory; use it in
@@ -139,6 +140,8 @@ nix-shell --run "cargo clippy --workspace --all-targets -- -D warnings"
 nix-shell --run "cargo deny check"
 nix-shell --run "cargo run -p patina-app -- PATH"      # the patina binary
 nix-shell --run "scripts/bench-startup.sh -n 20"       # startup benchmark (build --release first)
+nix-shell --run "target/release/patina --bench-type 1000 FILE"   # keystroke -> GPU done
+nix-shell --run "target/release/patina --bench-scroll 500 FILE"  # page-jump scrolling
 nix-shell --run "cargo run -p ui-spike --release"      # Phase 0 UI spike
 nix-shell --run "cargo run -p exthost-spike"           # Phase 0 ext host spike
 ```
