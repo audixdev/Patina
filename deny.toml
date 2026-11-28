@@ -9,7 +9,9 @@ all-features = true
 version = 2
 yanked = "deny"
 # Every ignore needs a reason and is re-reviewed each phase (docs/roadmap.md).
-# All of these are transitive and only reachable from spikes/ui-spike today.
+# All of these are transitive. Since M3 (2026-11-28) the AccessKit ones are
+# reachable from the shipped `patina` binary (patina-ui -> accesskit_winit),
+# not only from spikes/ui-spike.
 ignore = [
     # quick-xml 0.38 via accesskit_unix -> zbus -> zbus_xml (parses D-Bus
     # introspection XML from session-bus peers). Fixed in quick-xml >= 0.41;

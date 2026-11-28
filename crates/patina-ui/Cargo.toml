@@ -10,6 +10,17 @@ publish.workspace = true
 
 [dependencies]
 patina-theme.workspace = true
+taffy.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+glyphon.workspace = true
+pollster.workspace = true
+resvg.workspace = true
+bytemuck.workspace = true
+accesskit.workspace = true
+accesskit_winit.workspace = true
+tracing.workspace = true
+unicode-segmentation.workspace = true
 
 [lints]
 workspace = true
