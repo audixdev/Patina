@@ -1,0 +1,15 @@
+[package]
+name = "patina-ui"
+description = "GPU renderer, widget tree, layout, input, focus and accessibility"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+patina-theme.workspace = true
+
+[lints]
+workspace = true

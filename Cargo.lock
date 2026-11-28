@@ -907,6 +907,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "etcetera"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de48cc4d1c1d97a20fd819def54b890cadde72ed3ad0c614822a0a433361be96"
+dependencies = [
+ "cfg-if",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "euclid"
 version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1373,6 +1383,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1553,6 +1569,15 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+]
+
+[[package]]
+name = "nu-ansi-term"
+version = "0.50.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1960,13 +1985,60 @@ dependencies = [
 ]
 
 [[package]]
+name = "patina-app"
+version = "0.0.1"
+dependencies = [
+ "etcetera",
+ "patina-workbench",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "patina-editor"
+version = "0.0.1"
+dependencies = [
+ "patina-syntax",
+ "patina-text",
+ "patina-theme",
+ "patina-ui",
+]
+
+[[package]]
 name = "patina-exthost"
 version = "0.0.1"
 dependencies = [
+ "patina-rpc",
  "serde",
  "serde_json",
  "zip",
 ]
+
+[[package]]
+name = "patina-lsp"
+version = "0.0.1"
+dependencies = [
+ "patina-rpc",
+]
+
+[[package]]
+name = "patina-rpc"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "patina-syntax"
+version = "0.0.1"
+dependencies = [
+ "patina-text",
+]
+
+[[package]]
+name = "patina-terminal"
+version = "0.0.1"
 
 [[package]]
 name = "patina-text"
@@ -1976,6 +2048,33 @@ dependencies = [
  "proptest",
  "ropey",
 ]
+
+[[package]]
+name = "patina-theme"
+version = "0.0.1"
+
+[[package]]
+name = "patina-ui"
+version = "0.0.1"
+dependencies = [
+ "patina-theme",
+]
+
+[[package]]
+name = "patina-workbench"
+version = "0.0.1"
+dependencies = [
+ "patina-editor",
+ "patina-lsp",
+ "patina-terminal",
+ "patina-theme",
+ "patina-ui",
+ "patina-workspace",
+]
+
+[[package]]
+name = "patina-workspace"
+version = "0.0.1"
 
 [[package]]
 name = "percent-encoding"
@@ -2548,6 +2647,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharded-slab"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
+dependencies = [
+ "lazy_static",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2804,6 +2912,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "thread_local"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "tiny-skia"
 version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2912,6 +3029,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "tracing-subscriber"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
+dependencies = [
+ "nu-ansi-term",
+ "sharded-slab",
+ "thread_local",
+ "tracing-core",
 ]
 
 [[package]]

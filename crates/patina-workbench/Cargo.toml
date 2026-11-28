@@ -1,0 +1,20 @@
+[package]
+name = "patina-workbench"
+description = "Workbench shell: layout, editor groups, commands, keybindings, settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+patina-ui.workspace = true
+patina-editor.workspace = true
+patina-workspace.workspace = true
+patina-lsp.workspace = true
+patina-terminal.workspace = true
+patina-theme.workspace = true
+
+[lints]
+workspace = true

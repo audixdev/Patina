@@ -13,7 +13,7 @@
 //! host → core: `command/registered` (notification), `command/execute`
 //!              (for commands the core owns), `window/showMessage`, `log`
 
-pub mod rpc;
+pub use patina_rpc as rpc;
 pub mod vsix;
 
 use rpc::{Message, RpcError};

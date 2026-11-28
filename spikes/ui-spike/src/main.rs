@@ -817,7 +817,7 @@ impl App {
             self.bench.remaining_type -= 1;
             let t0 = Instant::now();
             // Alternate typing and deleting so the buffer stays stable.
-            if self.bench.remaining_type % 2 == 0 {
+            if self.bench.remaining_type.is_multiple_of(2) {
                 self.editor.backspace();
             } else {
                 self.editor.insert("x");
@@ -1134,18 +1134,17 @@ impl ApplicationHandler<UserEvent> for App {
                 } else {
                     self.render();
                 }
-                if self.benchmarking() && !self.loading {
-                    if let Some(g) = &self.gpu {
-                        g.window.request_redraw();
-                    }
+                if self.benchmarking()
+                    && !self.loading
+                    && let Some(g) = &self.gpu
+                {
+                    g.window.request_redraw();
                 }
             }
             _ => {}
         }
-        if redraw {
-            if let Some(g) = &self.gpu {
-                g.window.request_redraw();
-            }
+        if redraw && let Some(g) = &self.gpu {
+            g.window.request_redraw();
         }
     }
 }

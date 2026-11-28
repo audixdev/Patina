@@ -22,7 +22,7 @@ nix-shell --run "cargo run -p ui-spike --release -- path/to/file"
 nix-shell --run "cargo run -p exthost-spike --release"
 ```
 
-Elsewhere you need stable Rust (≥ 1.85), Node ≥ 20, and your
+Elsewhere you need stable Rust (≥ 1.95), Node ≥ 20, and your
 distribution's Wayland, xkbcommon, X11 and Vulkan development packages
 (see `.github/workflows/ci.yml` for the Debian/Ubuntu list).
 

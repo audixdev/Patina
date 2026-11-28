@@ -1,4 +1,4 @@
-//! JSON-RPC 2.0 messages with LSP-style `Content-Length` framing.
+//! JSON-RPC 2.0 messages with LSP-style `Content-Length` framing (`patina-rpc`).
 //!
 //! The same framing is used by LSP and DAP, so Patina needs only one
 //! implementation for all three child-process protocols.
