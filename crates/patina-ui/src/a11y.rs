@@ -20,6 +20,14 @@ pub fn virtual_id(index: u32, item: u32) -> NodeId {
     NodeId(VIRTUAL | (((index as u64) & 0x7fff_ffff) << 32) | item as u64)
 }
 
+/// The item of a virtual child's node id (see [`crate::A11yCx::child_id`]).
+pub fn virtual_item(id: NodeId) -> Option<u32> {
+    match decode(id) {
+        Some((_, item)) => item,
+        None => None,
+    }
+}
+
 /// (widget index, virtual item) for a node id.
 pub fn decode(id: NodeId) -> Option<(u32, Option<u32>)> {
     let v = id.0;

@@ -236,6 +236,7 @@ impl Gpu {
         event_loop: &ActiveEventLoop,
         window: &Arc<Window>,
         started: Instant,
+        vsync: bool,
     ) -> Result<Self, String> {
         let remember = !init.forced;
         let parts = match init.first {
@@ -263,8 +264,19 @@ impl Gpu {
             .ok_or("surface reports no formats")?;
         // Frames are only drawn on demand, so Mailbox gives the lowest
         // latency without tearing; animations are paced by timers.
-        let present_mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Fifo]
-            .into_iter()
+        // Benchmarks turn vsync off to measure our own work.
+        let wanted: &[wgpu::PresentMode] = if vsync {
+            &[wgpu::PresentMode::Mailbox, wgpu::PresentMode::Fifo]
+        } else {
+            &[
+                wgpu::PresentMode::Immediate,
+                wgpu::PresentMode::Mailbox,
+                wgpu::PresentMode::Fifo,
+            ]
+        };
+        let present_mode = wanted
+            .iter()
+            .copied()
             .find(|m| caps.present_modes.contains(m))
             .unwrap_or(wgpu::PresentMode::Fifo);
         let size = window.inner_size();

@@ -2,6 +2,7 @@
 //! (input, animation, async messages); otherwise the loop sleeps in
 //! `ControlFlow::Wait`, so an idle window costs no CPU.
 
+use crate::bench::Bench;
 use crate::event::{
     Event, ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, ScrollPhase,
 };
@@ -38,6 +39,11 @@ pub trait App: 'static {
 
     /// A message arrived from [`Proxy::send`].
     fn message(&mut self, _ui: &mut Ui, _msg: Self::Message) {}
+
+    /// Whether a [`Bench`] may start (e.g. its file has loaded).
+    fn ready(&self, _ui: &Ui) -> bool {
+        true
+    }
 }
 
 pub enum UserEvent<M> {
@@ -102,6 +108,10 @@ pub struct RunOptions {
     pub exit_after_first_frame: bool,
     /// Called once after the first presented frame.
     pub on_first_frame: Option<FirstFrameHook>,
+    /// Present with vsync (Mailbox or Fifo). Off: Immediate if available.
+    pub vsync: bool,
+    /// Run a benchmark after the first frame, then exit.
+    pub bench: Option<Bench>,
 }
 
 impl RunOptions {
@@ -115,6 +125,8 @@ impl RunOptions {
             started: Instant::now(),
             exit_after_first_frame: false,
             on_first_frame: None,
+            vsync: true,
+            bench: None,
         }
     }
 }
@@ -131,11 +143,15 @@ pub fn run<A: App>(mut app: A, opts: RunOptions) -> Result<(), String> {
     );
     let proxy = event_loop.create_proxy();
     let mut ui = Ui::new(opts.theme.clone());
+    ui.set_clipboard(Box::new(crate::clipboard::SystemClipboard::new()));
     app.build(&mut ui, Proxy(proxy.clone()));
+    let mut opts = opts;
+    let bench = opts.bench.take();
     let mut runner = Runner {
         app,
         ui,
         proxy,
+        bench,
         opts: Some(opts),
         state: None,
         error: None,
@@ -174,6 +190,7 @@ struct WindowState {
 struct Runner<A: App> {
     app: A,
     ui: Ui,
+    bench: Option<Bench>,
     proxy: EventLoopProxy<UserEvent<A::Message>>,
     opts: Option<RunOptions>,
     state: Option<WindowState>,
@@ -200,7 +217,7 @@ impl<A: App> Runner<A> {
         );
         window.set_visible(true);
         let window_created = opts.started.elapsed();
-        let gpu = Gpu::new(opts.gpu, event_loop, &window, opts.started)?;
+        let gpu = Gpu::new(opts.gpu, event_loop, &window, opts.started, opts.vsync)?;
         let text = TextSystem::new(opts.fonts.unwrap_or_else(FontInit::spawn).join());
         let fonts_ready = opts.started.elapsed();
         if let Some(mhz) = window
@@ -282,6 +299,27 @@ impl<A: App> Runner<A> {
         let scale = st.window.scale_factor() as f32;
         let t_frame = Instant::now();
         st.text.begin_frame();
+        // Benchmark: inject the next input and time this frame.
+        let mut bench_t0 = None;
+        if st.first_frame_done
+            && let Some(b) = self.bench.as_mut()
+            && self.app.ready(&self.ui)
+        {
+            match (b.step)(&self.ui) {
+                Some(ev) => {
+                    bench_t0 = Some(Instant::now());
+                    self.ui.dispatch(ev, &mut st.text);
+                    for a in self.ui.take_actions() {
+                        self.app.action(&mut self.ui, a);
+                    }
+                }
+                None => {
+                    b.report();
+                    event_loop.exit();
+                    return;
+                }
+            }
+        }
         let scene = self.ui.paint(&mut st.text);
         let t_paint = t_frame.elapsed();
         let clear = self.ui.theme().colors.window_bg;
@@ -303,6 +341,19 @@ impl<A: App> Runner<A> {
                 }
                 return;
             }
+        }
+        if let Some(t0) = bench_t0
+            && let Some(b) = self.bench.as_mut()
+        {
+            let cpu = t0.elapsed();
+            st.gpu.wait_idle();
+            b.record(
+                cpu,
+                t0.elapsed(),
+                st.text.shaped_this_frame,
+                st.text.prefetched_this_frame,
+            );
+            st.window.request_redraw();
         }
         // IME candidate window follows the caret.
         let area = self.ui.ime_area();
@@ -353,6 +404,9 @@ impl<A: App> Runner<A> {
             }
             if st.exit_after_first_frame {
                 event_loop.exit();
+            }
+            if self.bench.is_some() {
+                st.window.request_redraw();
             }
         }
     }
@@ -525,6 +579,7 @@ impl<A: App> ApplicationHandler<UserEvent<A::Message>> for Runner<A> {
                     dx,
                     dy,
                     phase,
+                    modifiers: mods,
                 })
             }
             _ => None,

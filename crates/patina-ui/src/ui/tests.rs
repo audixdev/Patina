@@ -272,6 +272,7 @@ fn wheel_scroll_animates_then_goes_idle() {
             dx: 0.0,
             dy: 60.0,
             phase: ScrollPhase::Wheel,
+            modifiers: Modifiers::NONE,
         },
         &mut m,
     );

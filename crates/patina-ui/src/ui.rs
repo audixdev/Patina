@@ -2,6 +2,7 @@
 //! hit testing, event routing, focus, hover, pointer capture, invalidation
 //! and painting. Everything here is GPU-free and unit-tested.
 
+use crate::clipboard::{Clipboard, MemoryClipboard};
 use crate::event::{Event, KeyEvent, NamedKey, PointerButton};
 use crate::geom::{Point, Rect, Size};
 use crate::scene::{Scene, layers};
@@ -59,6 +60,7 @@ pub struct Ui {
     actions: Vec<Action>,
     ime_area: Option<Rect>,
     cursor: CursorIcon,
+    clipboard: Box<dyn Clipboard>,
 }
 
 impl Ui {
@@ -87,6 +89,7 @@ impl Ui {
             actions: Vec::new(),
             ime_area: None,
             cursor: CursorIcon::Default,
+            clipboard: Box::new(MemoryClipboard::default()),
         }
     }
 
@@ -306,6 +309,16 @@ impl Ui {
     }
 
     // ----- theme, viewport, frame state --------------------------------------
+
+    /// Replaces the clipboard widgets see (the event loop installs the
+    /// system one).
+    pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+        self.clipboard = clipboard;
+    }
+
+    pub fn clipboard(&mut self) -> &mut dyn Clipboard {
+        &mut *self.clipboard
+    }
 
     pub fn theme(&self) -> &Theme {
         &self.theme
@@ -577,7 +590,12 @@ impl Ui {
         let state = self.state_of(id);
         let mut req = Requests::default();
         let handled = {
-            let Ui { slots, theme, .. } = self;
+            let Ui {
+                slots,
+                theme,
+                clipboard,
+                ..
+            } = self;
             let Some(n) = slots.get_mut(id.index as usize).and_then(|s| {
                 (s.generation == id.generation)
                     .then_some(s.node.as_mut())
@@ -592,6 +610,7 @@ impl Ui {
                 theme,
                 text: &mut *text,
                 req: &mut req,
+                clipboard: &mut **clipboard,
             };
             n.widget.event(&mut cx, ev)
         };
@@ -957,7 +976,12 @@ impl Ui {
                 self.set_focus_inner(Some(id), text);
             }
             action => {
-                self.send(id, &Event::A11yAction { action, item }, text);
+                let ev = Event::A11yAction {
+                    action,
+                    item,
+                    data: req.data.clone(),
+                };
+                self.send(id, &ev, text);
             }
         }
     }

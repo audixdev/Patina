@@ -1,4 +1,5 @@
 use super::{TextRole, pad};
+use crate::clipboard::{Clipboard, ClipboardKind};
 use crate::event::{Event, ImeEvent, Key, KeyEvent, NamedKey, PointerButton};
 use crate::geom::{Point, Rect, Size};
 use crate::text::TextStyle;
@@ -10,8 +11,8 @@ use unicode_segmentation::UnicodeSegmentation;
 const MIN_WIDTH: f32 = 48.0;
 
 /// A single-line text field with selection, word motions, mouse selection
-/// and IME composition. Emits [`ActionKind::TextChanged`] and
-/// [`ActionKind::Submitted`] (Enter). Clipboard arrives with M4.
+/// and IME composition, and clipboard (Ctrl+C/X/V). Emits
+/// [`ActionKind::TextChanged`] and [`ActionKind::Submitted`] (Enter).
 pub struct TextInput {
     text: String,
     placeholder: String,
@@ -151,6 +152,67 @@ impl TextInput {
         self.caret = r.start;
         self.anchor = r.start;
         true
+    }
+
+    /// Copy, cut and paste. Returns (handled, text changed).
+    fn clipboard_key(&mut self, k: &KeyEvent, cb: &mut dyn Clipboard) -> (bool, bool) {
+        let m = k.modifiers;
+        let Key::Character(c) = &k.key else {
+            // Shift+Delete cuts, Shift+Insert pastes, Ctrl+Insert copies.
+            return match &k.key {
+                Key::Named(NamedKey::Delete) if m.shift => self.cut(cb),
+                Key::Named(NamedKey::Insert) if m.shift => self.paste(cb),
+                Key::Named(NamedKey::Insert) if m.ctrl => {
+                    self.copy(cb);
+                    (true, false)
+                }
+                _ => (false, false),
+            };
+        };
+        if !m.primary() || m.alt {
+            return (false, false);
+        }
+        match c.to_ascii_lowercase().as_str() {
+            "c" => {
+                self.copy(cb);
+                (true, false)
+            }
+            "x" => self.cut(cb),
+            "v" => self.paste(cb),
+            _ => (false, false),
+        }
+    }
+
+    fn copy(&self, cb: &mut dyn Clipboard) {
+        let sel = self.selection();
+        if !sel.is_empty() {
+            cb.set(ClipboardKind::Clipboard, self.text[sel].to_owned());
+        }
+    }
+
+    fn cut(&mut self, cb: &mut dyn Clipboard) -> (bool, bool) {
+        let sel = self.selection();
+        if sel.is_empty() {
+            return (true, false);
+        }
+        self.copy(cb);
+        (true, self.delete(sel))
+    }
+
+    fn paste(&mut self, cb: &mut dyn Clipboard) -> (bool, bool) {
+        // Single line: newlines become spaces.
+        match cb.get(ClipboardKind::Clipboard) {
+            Some(t) if !t.is_empty() => {
+                let t: String = t
+                    .trim_end_matches(['\r', '\n'])
+                    .chars()
+                    .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                    .collect();
+                self.insert(&t);
+                (true, true)
+            }
+            _ => (true, false),
+        }
     }
 
     /// Applies one key. Returns (handled, text changed).
@@ -378,7 +440,10 @@ impl Widget for TextInput {
                     cx.emit(ActionKind::Submitted);
                     return true;
                 }
-                let (handled, changed) = self.key(k);
+                let (handled, changed) = match self.clipboard_key(k, cx.clipboard()) {
+                    (false, _) => self.key(k),
+                    r => r,
+                };
                 if handled {
                     cx.request_paint();
                 }
@@ -576,6 +641,23 @@ mod tests {
             t.key(&KeyEvent::character("k", Modifiers::CTRL)),
             (false, false)
         );
+    }
+
+    #[test]
+    fn clipboard_copy_cut_paste() {
+        use crate::clipboard::MemoryClipboard;
+        let mut cb = MemoryClipboard::default();
+        let mut t = TextInput::new().with_text("hello world");
+        t.anchor = 0;
+        t.caret = 5;
+        let ctrl = |c: &str| KeyEvent::character(c, Modifiers::CTRL);
+        assert_eq!(t.clipboard_key(&ctrl("c"), &mut cb), (true, false));
+        assert_eq!(cb.clipboard.as_deref(), Some("hello"));
+        assert_eq!(t.clipboard_key(&ctrl("x"), &mut cb), (true, true));
+        assert_eq!(t.text(), " world");
+        cb.clipboard = Some("a\nb\n".into());
+        assert_eq!(t.clipboard_key(&ctrl("v"), &mut cb), (true, true));
+        assert_eq!(t.text(), "a b world");
     }
 
     #[test]

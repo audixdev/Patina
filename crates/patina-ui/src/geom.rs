@@ -77,6 +77,10 @@ impl Rect {
         Size::new(self.w, self.h)
     }
 
+    pub fn center(&self) -> Point {
+        Point::new(self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+
     pub fn right(&self) -> f32 {
         self.x + self.w
     }

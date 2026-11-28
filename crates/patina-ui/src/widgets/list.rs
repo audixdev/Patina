@@ -242,6 +242,7 @@ impl Widget for VirtualList {
             Event::A11yAction {
                 action: accesskit::Action::Click,
                 item: Some(i),
+                ..
             } => {
                 self.select_and_emit(cx, *i as usize);
                 true

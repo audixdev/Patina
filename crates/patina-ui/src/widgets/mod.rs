@@ -12,7 +12,7 @@ pub use button::{Button, ButtonVariant};
 pub use container::{Container, Sides};
 pub use label::{Label, TextRole};
 pub use list::{ListModel, VirtualList};
-pub use scroll_view::ScrollView;
+pub use scroll_view::{SCROLLBAR_W, ScrollView, paint_hscrollbar, paint_scrollbar};
 pub use text_input::TextInput;
 
 use patina_theme::{Color, Colors};

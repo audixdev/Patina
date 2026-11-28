@@ -1,5 +1,6 @@
 //! The [`Widget`] trait and the contexts widgets receive (ADR 0003).
 
+use crate::clipboard::Clipboard;
 use crate::event::Event;
 use crate::geom::{Point, Rect, Size};
 use crate::scene::Scene;
@@ -40,6 +41,8 @@ pub enum ActionKind {
     SelectionChanged(usize),
     /// A list row was activated (double click or Enter).
     Activated(usize),
+    /// The caret or selection of a text widget moved without a text change.
+    CaretMoved,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,10 +127,16 @@ pub struct EventCx<'a> {
     pub(crate) theme: &'a Theme,
     pub(crate) text: &'a mut dyn TextMeasure,
     pub(crate) req: &'a mut Requests,
+    pub(crate) clipboard: &'a mut dyn Clipboard,
 }
 
 impl EventCx<'_> {
     common_cx_methods!();
+
+    /// The clipboard and primary selection.
+    pub fn clipboard(&mut self) -> &mut dyn Clipboard {
+        &mut *self.clipboard
+    }
 
     /// Repaint (this widget's appearance changed).
     pub fn request_paint(&mut self) {

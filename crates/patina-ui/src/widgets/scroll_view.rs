@@ -6,10 +6,10 @@ use crate::widget::{A11yCx, EventCx, LayoutInfo, PaintCx, Widget};
 use patina_theme::Theme;
 use std::time::Instant;
 
-pub(crate) const SCROLLBAR_W: f32 = 8.0;
+pub const SCROLLBAR_W: f32 = 8.0;
 
 /// Paints a vertical scrollbar thumb at the right edge of `view`.
-pub(crate) fn paint_scrollbar(cx: &mut PaintCx, view: Rect, offset: f32, max: f32, hover: bool) {
+pub fn paint_scrollbar(cx: &mut PaintCx, view: Rect, offset: f32, max: f32, hover: bool) {
     if max <= 0.0 || view.h <= 0.0 {
         return;
     }
@@ -30,6 +30,35 @@ pub(crate) fn paint_scrollbar(cx: &mut PaintCx, view: Rect, offset: f32, max: f3
             y,
             SCROLLBAR_W - 2.0,
             thumb_h,
+        ),
+        3.0,
+        color,
+    );
+    scene.set_layer(prev);
+}
+
+/// Paints a horizontal scrollbar thumb at the bottom edge of `view`.
+pub fn paint_hscrollbar(cx: &mut PaintCx, view: Rect, offset: f32, max: f32, hover: bool) {
+    if max <= 0.0 || view.w <= 0.0 {
+        return;
+    }
+    let content = view.w + max;
+    let thumb_w = (view.w * view.w / content).max(24.0).min(view.w);
+    let x = view.x + (offset / max) * (view.w - thumb_w);
+    let c = &cx.theme().colors;
+    let color = if hover {
+        c.scrollbar_thumb_hover
+    } else {
+        c.scrollbar_thumb
+    };
+    let scene = cx.scene();
+    let prev = scene.set_layer(layers::OVERLAY);
+    scene.rounded(
+        Rect::new(
+            x,
+            view.bottom() - SCROLLBAR_W - 1.0,
+            thumb_w,
+            SCROLLBAR_W - 2.0,
         ),
         3.0,
         color,

@@ -162,6 +162,7 @@ pub enum Event {
         dx: f32,
         dy: f32,
         phase: ScrollPhase,
+        modifiers: Modifiers,
     },
     Key(KeyEvent),
     Ime(ImeEvent),
@@ -176,6 +177,8 @@ pub enum Event {
     A11yAction {
         action: accesskit::Action,
         item: Option<u32>,
+        /// Extra data (e.g. the target of `SetTextSelection`).
+        data: Option<accesskit::ActionData>,
     },
 }
 

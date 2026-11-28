@@ -6,8 +6,9 @@
 
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
 use patina_theme::{FontRole, TypeStep};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
@@ -60,6 +61,10 @@ pub trait TextMeasure {
     fn x_for_index(&mut self, text: &str, style: &TextStyle, index: usize) -> f32;
     /// The grapheme boundary closest to `x`.
     fn index_for_x(&mut self, text: &str, style: &TextStyle, x: f32) -> usize;
+    /// Hint: these lines are likely to be painted soon (e.g. the next page
+    /// in the scroll direction). Implementations may shape them off the UI
+    /// thread. The default does nothing.
+    fn prefetch(&mut self, _lines: &[String], _style: &TextStyle) {}
 }
 
 /// Fixed-advance measurement: every grapheme is `0.6 × size` wide. Used by
@@ -162,15 +167,90 @@ impl<'a> ShapedLines<'a> {
     }
 }
 
+/// Shapes one line the way the cache stores it.
+fn shape(fonts: &mut FontSystem, text: &str, style: &TextStyle) -> (Buffer, f32) {
+    let mut b = Buffer::new(fonts, Metrics::new(style.size, style.line_height));
+    b.set_wrap(Wrap::None);
+    b.set_size(None, Some(style.line_height));
+    let family = match style.font {
+        FontRole::Ui => Family::SansSerif,
+        FontRole::Mono => Family::Monospace,
+    };
+    b.set_text(
+        text,
+        &Attrs::new().family(family).weight(Weight(style.weight)),
+        Shaping::Advanced,
+        None,
+    );
+    b.shape_until_scroll(fonts, false);
+    let width = b.layout_runs().next().map(|r| r.line_w).unwrap_or(0.0);
+    (b, width)
+}
+
+type Shaped = (TextStyle, String, Buffer, f32);
+
+/// Shapes lines ahead of need on a worker thread with its own
+/// [`FontSystem`] over a clone of the font database (so font ids match and
+/// the shaped buffers render with the UI thread's fonts). Only the newest
+/// request is worked on; older ones are dropped.
+struct Prefetcher {
+    tx: mpsc::Sender<(TextStyle, Vec<String>)>,
+    rx: mpsc::Receiver<Vec<Shaped>>,
+    /// Requested and not yet received.
+    in_flight: HashSet<(TextStyle, String)>,
+}
+
+impl Prefetcher {
+    fn spawn(fonts: &FontSystem) -> Option<Self> {
+        let locale = fonts.locale().to_owned();
+        let db = fonts.db().clone();
+        let (tx, req_rx) = mpsc::channel::<(TextStyle, Vec<String>)>();
+        let (res_tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("patina-shaping".into())
+            .spawn(move || {
+                let mut fonts = FontSystem::new_with_locale_and_db(locale, db);
+                while let Ok(mut req) = req_rx.recv() {
+                    // Skip to the newest request.
+                    while let Ok(newer) = req_rx.try_recv() {
+                        req = newer;
+                    }
+                    let (style, lines) = req;
+                    let out: Vec<Shaped> = lines
+                        .into_iter()
+                        .map(|t| {
+                            let (b, w) = shape(&mut fonts, &t, &style);
+                            (style, t, b, w)
+                        })
+                        .collect();
+                    if res_tx.send(out).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            tx,
+            rx,
+            in_flight: HashSet::new(),
+        })
+    }
+}
+
 /// Shaped lines keyed by (style, text). Content-addressed, so a line that
 /// moves (scrolling, edits above it) is not shaped again. Entries unused
-/// for more than one frame are evicted at the end of each frame.
+/// for more than one frame are evicted at the end of each frame. Lines
+/// hinted with [`TextMeasure::prefetch`] are shaped on a worker thread.
 pub struct TextSystem {
     fonts: FontSystem,
     cache: HashMap<TextStyle, HashMap<String, Entry>>,
     frame: u64,
-    /// Lines shaped since the last [`TextSystem::begin_frame`].
+    /// Lines shaped on the UI thread since the last [`TextSystem::begin_frame`].
     pub shaped_this_frame: usize,
+    /// Lines received from the worker at the last [`TextSystem::begin_frame`].
+    pub prefetched_this_frame: usize,
+    prefetcher: Option<Prefetcher>,
+    prefetch_enabled: bool,
 }
 
 impl TextSystem {
@@ -180,6 +260,9 @@ impl TextSystem {
             cache: HashMap::new(),
             frame: 0,
             shaped_this_frame: 0,
+            prefetched_this_frame: 0,
+            prefetcher: None,
+            prefetch_enabled: std::env::var_os("PATINA_NO_PREFETCH").is_none(),
         }
     }
 
@@ -192,6 +275,24 @@ impl TextSystem {
     pub fn begin_frame(&mut self) {
         self.frame += 1;
         self.shaped_this_frame = 0;
+        self.prefetched_this_frame = 0;
+        let Some(p) = self.prefetcher.as_mut() else {
+            return;
+        };
+        while let Ok(batch) = p.rx.try_recv() {
+            for (style, text, buffer, width) in batch {
+                p.in_flight.remove(&(style, text.clone()));
+                let map = self.cache.entry(style).or_default();
+                if let std::collections::hash_map::Entry::Vacant(v) = map.entry(text) {
+                    self.prefetched_this_frame += 1;
+                    v.insert(Entry {
+                        buffer,
+                        width,
+                        used: self.frame,
+                    });
+                }
+            }
+        }
     }
 
     pub fn end_frame(&mut self) {
@@ -211,26 +312,12 @@ impl TextSystem {
         let frame = self.frame;
         let map = self.cache.entry(*style).or_default();
         if !map.contains_key(text) {
-            let mut b = Buffer::new(&mut self.fonts, Metrics::new(style.size, style.line_height));
-            b.set_wrap(Wrap::None);
-            b.set_size(None, Some(style.line_height));
-            let family = match style.font {
-                FontRole::Ui => Family::SansSerif,
-                FontRole::Mono => Family::Monospace,
-            };
-            b.set_text(
-                text,
-                &Attrs::new().family(family).weight(Weight(style.weight)),
-                Shaping::Advanced,
-                None,
-            );
-            b.shape_until_scroll(&mut self.fonts, false);
-            let width = b.layout_runs().next().map(|r| r.line_w).unwrap_or(0.0);
+            let (buffer, width) = shape(&mut self.fonts, text, style);
             self.shaped_this_frame += 1;
             map.insert(
                 text.to_owned(),
                 Entry {
-                    buffer: b,
+                    buffer,
                     width,
                     used: frame,
                 },
@@ -285,6 +372,48 @@ impl TextMeasure for TextSystem {
         match e.buffer.hit(x, lh / 2.0) {
             Some(c) => snap_to_grapheme(text, c.index.min(text.len())),
             None => text.len(),
+        }
+    }
+
+    fn prefetch(&mut self, lines: &[String], style: &TextStyle) {
+        if !self.prefetch_enabled {
+            return;
+        }
+        let frame = self.frame;
+        let map = self.cache.entry(*style).or_default();
+        let mut want = Vec::new();
+        for t in lines {
+            match map.get_mut(t.as_str()) {
+                // Keep lines shaped ahead alive while they stay ahead.
+                Some(e) => e.used = e.used.max(frame),
+                None => want.push(t),
+            }
+        }
+        if want.is_empty() {
+            return;
+        }
+        if self.prefetcher.is_none() {
+            self.prefetcher = Prefetcher::spawn(&self.fonts);
+            if self.prefetcher.is_none() {
+                self.prefetch_enabled = false;
+                return;
+            }
+        }
+        let p = self.prefetcher.as_mut().expect("spawned");
+        let new: Vec<String> = want
+            .into_iter()
+            .filter(|t| !p.in_flight.contains(&(*style, (*t).clone())))
+            .cloned()
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        // Requests not answered yet are superseded by this one.
+        p.in_flight.clear();
+        p.in_flight.extend(new.iter().map(|t| (*style, t.clone())));
+        if p.tx.send((*style, new)).is_err() {
+            self.prefetcher = None;
+            self.prefetch_enabled = false;
         }
     }
 }
