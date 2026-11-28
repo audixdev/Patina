@@ -114,7 +114,7 @@ Phase 1 milestones:
 - [x] M1: foundations (crates, `patina` binary, paths, logging, startup benchmark)
 - [x] M2: text model (rope buffer, multicursor, undo tree, file I/O)
 - [x] M3: UI toolkit (GPU renderer, widgets, layout, focus, accessibility, themes, icons)
-- [ ] M4: editor view
+- [x] M4: editor view
 - [ ] M5: workbench (layout, tabs, command palette, keybindings, settings)
 - [ ] M6: workspace (file tree, fuzzy open, search)
 - [ ] M7: syntax highlighting and theme import
