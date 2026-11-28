@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc a7ddd6c470089642c2438551da97cfe12a9d8b858c80fb65a6ff17973fd906a2 # shrinks to initial = "", ops = [Insert("xyz\r\n"), Insert(""), SetCaret(4)]

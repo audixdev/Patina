@@ -1,0 +1,12 @@
+{
+  "name": "patina-exthost",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Patina's Node extension host: loads VS Code extensions against a vscode API shim",
+  "license": "MIT OR Apache-2.0",
+  "main": "src/main.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  }
+}

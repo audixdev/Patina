@@ -1,0 +1,17 @@
+[package]
+name = "patina-exthost"
+description = "Lazily started Node extension host process and its JSON-RPC bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

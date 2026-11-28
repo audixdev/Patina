@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "spikes/ui-spike", "spikes/exthost-spike"]
+exclude = ["spikes/gpui-hello"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/audixdev/Patina"
+publish = false
+
+[workspace.dependencies]
+patina-text = { path = "crates/patina-text" }
+patina-exthost = { path = "crates/patina-exthost" }
+ropey = "1.6"
+glyphon = "0.12"
+wgpu = "30"
+winit = "0.30"
+accesskit = "0.25"
+accesskit_winit = "0.34"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+proptest = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+debug = "line-tables-only"
+
+[profile.bench]
+debug = false

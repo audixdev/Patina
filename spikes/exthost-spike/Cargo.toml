@@ -1,0 +1,16 @@
+[package]
+name = "exthost-spike"
+description = "Phase 0 spike: install a .vsix, lazily start the Node host, run a command over RPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+patina-exthost.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true
