@@ -12,23 +12,38 @@ they ship.
 - No logo, app icon or wordmark yet. To be designed in Phase 1 (original
   artwork).
 
-## Spike palette: "Verdigris dark" (spikes/ui-spike)
+## Verdigris themes (`crates/patina-theme`, M3)
 
-An original palette, not derived from Dark+/Light+ or any VS Code theme.
+Original palettes, not derived from Dark+/Light+ or any VS Code theme.
+The source of truth is `crates/patina-theme/src/verdigris.rs`; WCAG AA is
+enforced by unit tests (text and muted text ≥ 4.5:1 on every surface they
+sit on, accent text ≥ 4.5:1, focus ring, caret and input borders ≥ 3:1).
 
-| Role | Hex | Notes |
-|---|---|---|
-| Editor background | `#171A19` | Warm near-black with a green cast |
-| Gutter background | `#131615` | One step darker than the editor |
-| Current line | `#1E2321` | |
-| Text | `#D9D3C4` | Parchment, warm |
-| Line numbers | `#5A6863` / active `#A8B5AE` | |
-| Caret | `#5FC4A8` | Verdigris |
-| Selection | `#2B4B43` | Deep verdigris |
-| IME pre-edit underline | `#C98A4B` | Copper |
+| Token | Dark | Light | Notes |
+|---|---|---|---|
+| `window_bg` | `#111413` | `#E9E4D8` | Warm near-black / parchment |
+| `surface` (side bar, panels) | `#151817` | `#F1EDE4` | |
+| `editor_bg` | `#171A19` | `#FAF7F0` | Dark value from the spike |
+| `text` | `#D9D3C4` | `#232D29` | Parchment / deep green-black |
+| `text_muted` | `#9BA49F` | `#505B56` | AA on every surface |
+| `accent` | `#5FC4A8` | `#1D7562` | Verdigris |
+| `focus_ring` | `#D39A5E` | `#A85F22` | Copper: focus is the one warm accent |
+| `selection` | `#2B4B43` | `#BEE0D5` | |
+| `input_border` | `#5E6A65` | `#8A8577` | ≥ 3:1 against the input background |
+| `status_bar` | `#0F1211` | `#E2DCCE` | |
 
-Contrast must be checked against WCAG AA in Phase 1, when the full themes
-are defined (light theme included).
+Other tokens:
+
+- Spacing (px): 2, 4, 6, 8, 12, 16, 24.
+- Radii (px): 3 (inputs), 5 (buttons), 9 (cards and popups). Slightly
+  rounder than VS Code's square-ish chrome.
+- Type scale (system UI font): caption 11/16 medium, body 13/18,
+  body-strong 13/18 semibold, title 15/20 semibold, heading 22/28
+  semibold; code 14/20 in the system monospace font.
+- Motion: 90 ms (hover, press), 160 ms (panels, popups); smooth scrolling
+  eases exponentially (~170 ms to 95 %); `reduced` turns it off.
+- Focus is shown only after keyboard navigation (a 2-px copper ring
+  outside the widget); pointer interaction hides it.
 
 ## Layout and conventions
 
@@ -42,20 +57,21 @@ are defined (light theme included).
 
 ## Icons
 
-- No icons yet. Candidates with permissive licenses: Lucide (ISC),
-  Phosphor (MIT), Tabler (MIT). Each needs a license check and an entry in
-  `THIRD_PARTY_NOTICES` before use.
-- **ASK — codicon references from extensions.** Extensions reference icons
-  in contributions and in UI strings using codicon names (`$(gear)`,
-  `$(sync~spin)`). Codicons are VS Code's product icons, so we must not
-  ship them. Proposal: map codicon *names* to equivalent glyphs from our
-  own set (names are identifiers, not artwork), and render a neutral
-  placeholder for unknown names. Is mapping the names acceptable?
+- **Lucide** (ISC; some icons derived from Feather, MIT), decision D1.
+  Only the icons the UI uses are bundled, unmodified, in
+  `assets/icons/lucide/` (from `lucide-static` 1.72.0), listed in
+  `THIRD_PARTY_NOTICES`. They are rasterised with resvg into the glyph
+  atlas and tinted with the theme's text colors.
+- Codicon references from extensions (`$(gear)`, `$(sync~spin)`): map the
+  codicon *names* to our own glyphs (approved with D1), and render a
+  neutral placeholder for unknown names. Codicon artwork is never shipped.
 
 ## Fonts
 
-- The spike uses the system monospace font via fontconfig (cosmic-text's
-  `Family::Monospace`). Nothing is bundled.
+- `patina` uses the system UI font (`Family::SansSerif`) and the system
+  monospace font via fontconfig. Nothing is bundled yet: no machine so
+  far lacked a usable font (decision D3: add one OFL fallback only when
+  needed).
 - Phase 1 candidate for a bundled default: an OFL-licensed coding font
   (e.g. JetBrains Mono, Fira Code, Source Code Pro). OFL is not in
   `deny.toml` because it does not apply to crates. Fonts are tracked in
@@ -75,3 +91,11 @@ are defined (light theme included).
 - **ASK — product name check.** "Patina" is used by other software
   projects. A trademark and name-collision check is advisable before a
   public release.
+
+## Comparisons with other editors
+
+The README compares Patina with VS Code and VSCodium by name, with numbers
+measured on the same machine (`docs/perf.md`). That is a factual
+comparison, not branding: no logos, screenshots or product icons of other
+editors are used, and the README states that Patina is not affiliated with
+Microsoft.
