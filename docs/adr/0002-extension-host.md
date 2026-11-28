@@ -1,6 +1,6 @@
 # ADR 0002: Extension host — own Node host and protocol, porting MIT extHost code selectively
 
-- Status: **Proposed** (awaiting maintainer sign-off at the end of Phase 0)
+- Status: **Accepted** (maintainer sign-off, 2026-11-28)
 - Date: 2026-11-28
 - Spike: `crates/patina-exthost`, `exthost/`, `spikes/exthost-spike`
 

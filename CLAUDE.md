@@ -50,8 +50,7 @@ Rust core (native GUI)                  Node extension host (separate process)
                                         webviews only, never the main UI
 ```
 
-Decisions so far (see `docs/adr/`; both **proposed**, awaiting maintainer
-sign-off after Phase 0):
+Accepted decisions (see `docs/adr/`):
 - ADR 0001 — UI: custom renderer on winit + wgpu + glyphon/cosmic-text,
   AccessKit for accessibility (GPUI evaluated and not chosen).
 - ADR 0002 — Extension host: own Node host, own `vscode` shim, JSON-RPC over

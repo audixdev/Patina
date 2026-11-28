@@ -3,7 +3,7 @@
 Task list per phase. Check items off as they land; add new items as they
 come up. Plan each phase before coding it.
 
-## Phase 0: spikes ✅ (pending maintainer review)
+## Phase 0: spikes ✅
 
 - [x] Project guide (`CLAUDE.md`), license files, `deny.toml`, CI workflow
 - [x] Nix dev shell (`shell.nix`), including a fix for host `NIX_LDFLAGS` pointing at FHS `/usr`
@@ -14,60 +14,210 @@ come up. Plan each phase before coding it.
 - [x] Extension host spike: `.vsix` install, lazy Node host, `vscode` shim, bidirectional JSON-RPC, benchmarks
 - [x] ADR 0002 (extension host)
 - [x] `docs/perf.md` with first measurements
-- [ ] **Maintainer decisions** (see the Phase 0 summary): accept ADR 0001/0002; Node runtime packaging; icon set; the open items in `docs/design-notes.md`
+- [x] ADR 0001 and 0002 accepted by the maintainer (2026-11-28)
+- [ ] Still open: Node runtime packaging (needed in Phase 2), icon set and codicon-name mapping (needed in Phase 1), the other items in `docs/design-notes.md`
 
-## Phase 1: usable editor (draft plan, to be refined before starting)
+## Phase 1: usable editor
 
-### Workspace layout
-- [ ] Crates: `patina-text`, `patina-syntax`, `patina-ui`, `patina-lsp`, `patina-workspace`, `patina-theme`, `patina-app`
-- [ ] Promote the spike's renderer code into `patina-ui` (quad + text pipelines, line cache); retire `spikes/ui-spike`
+Planned 2026-11-28, after ADR 0001/0002 were accepted.
 
-### Startup and GPU bring-up (budget: < 150 ms)
-- [ ] Single-backend bring-up with fallback (Vulkan → GL), early-thread init, remember the last good adapter/backend
-- [ ] Evaluate GL-first or a CPU-drawn first frame on Linux; measure both
-- [ ] Startup benchmark in CI (headless where possible) plus a manual script for reference machines
+### Goal and exit criteria
 
-### Text model
-- [ ] Multicursor (selection set with merge/normalise), property-tested
-- [ ] Undo tree with grouping (typing runs, multi-cursor edits as one step)
-- [ ] Grapheme-aware motions (`unicode-segmentation`), word motions
-- [ ] Line-ending and encoding detection; save preserves them
+Phase 1 is done when Patina is good enough to develop Patina in it for a
+full day. Concretely:
 
-### Editor surface
-- [ ] Horizontal scroll, soft wrap, IME cursor rect for multiple carets
-- [ ] Background shaping ahead of the scroll direction; style-aware line cache
-- [ ] Damage tracking: redraw only changed regions or skip idle frames
-- [ ] Manual IME verification: fcitx5 and IBus on Wayland and X11 (CJK input)
-- [ ] Clipboard (Wayland/X11, primary selection)
+1. Open the Patina repo, browse the file tree, fuzzy-open files, switch
+   tabs and split editor groups.
+2. Edit with multicursor, undo/redo, find/replace and clipboard, with IME
+   input verified by hand (fcitx5 and IBus).
+3. Rust, TOML, Markdown, JSON and JS/TS are highlighted, both with our own
+   themes and with an imported VS Code theme.
+4. rust-analyzer gives diagnostics, completion, hover and go-to-definition.
+5. `cargo test` runs in the integrated terminal.
+6. Every budget in `CLAUDE.md` has a fresh measurement in `docs/perf.md`.
+   Cold start is either under 150 ms on reference machine A, or the gap is
+   explained in an ADR with a plan.
 
-### Accessibility
-- [ ] Verify the AccessKit tree with Orca. Design full-document exposure for a virtualised editor
-- [ ] Re-check the transitive advisories (zbus stack, quick-xml, ttf-parser) ignored in `deny.toml`
+Out of scope for Phase 1: extensions (Phase 2), git UI, debugging, remote
+development, a settings UI (Phase 3), and macOS/Windows builds (keep the
+code portable, but CI is Linux only).
 
-### Workbench
-- [ ] Layout: activity bar, side bar, editor groups with tabs, panel, status bar
-- [ ] Widget toolkit basics: focus, hit testing, lists/trees (virtualised), scroll containers, popups, menus
-- [ ] Command registry with VS Code-compatible command IDs; command palette (fuzzy)
-- [ ] Keybinding engine with VS Code `when`-clause semantics; default keymap
-- [ ] Settings (JSON with comments), VS Code `settings.json`/`keybindings.json` import
+### Crate layout
 
-### Features
-- [ ] Open folder, file tree (`ignore` crate, `notify` watcher)
-- [ ] Fuzzy file open, workspace search (ripgrep-style, `grep-*` crates)
-- [ ] Find/replace in buffer (regex, multi-cursor "select all matches")
-- [ ] tree-sitter highlighting with incremental reparse; grammar loading strategy
-- [ ] Themes: own default dark/light themes; VS Code theme import (colors, TextMate scopes, semantic tokens)
-- [ ] LSP client: diagnostics, completion, hover, go-to-definition (`lsp-types`; reuse `patina-exthost::rpc` framing)
-- [ ] Integrated terminal (`alacritty_terminal`, license check first)
+```
+patina-app ──► patina-workbench ──► patina-ui ──► patina-theme
+    │                │                  │
+    │                ├► patina-editor ──┴► patina-text, patina-syntax
+    │                ├► patina-workspace (files, watcher, search)
+    │                ├► patina-lsp ─────► patina-rpc
+    │                └► patina-terminal
+    └► patina-exthost (Phase 2; already uses patina-rpc)
+```
 
-### Quality
-- [ ] Criterion benches for each budgeted metric; numbers in `docs/perf.md`
-- [ ] Generated third-party license bundle (`cargo-about` or similar) for releases
+- `patina-rpc`: Content-Length JSON-RPC moved out of `patina-exthost`,
+  shared by LSP and the extension host (and DAP later).
+- `patina-ui`: renderer (from the spike), GPU bring-up, widget tree,
+  layout, input routing, focus, accessibility. No editor knowledge.
+- `patina-editor`: the editor view widget (text, carets, gutter, IME,
+  scrolling, folding later) on top of `patina-text` + `patina-syntax`.
+- `patina-workbench`: activity bar, side bar, editor groups, panel, status
+  bar, command registry, keybindings, settings.
+- `patina-app`: the `patina` binary, CLI arguments, startup orchestration.
+
+### Milestones
+
+Each milestone ends with tests green, clippy/deny clean, and its numbers
+in `docs/perf.md`. The order is chosen so the riskiest pieces (UI toolkit,
+startup) come first.
+
+#### M1: Foundations
+- [ ] Raise workspace `rust-version` to 1.95 (gix, notify and tree-sitter
+      need ≥ 1.90; resolver 3 then picks crates compatible with our
+      toolchain, e.g. `grep-*` 0.1.18 needs 1.96). Update `CLAUDE.md`
+- [ ] Crate skeletons per the layout above; move `rpc` into `patina-rpc`
+- [ ] `patina` binary: CLI (`patina [PATH]`), XDG config/data/cache dirs,
+      `tracing` logging to stderr and a log file (local only)
+- [ ] Startup harness script (`scripts/bench-startup.sh`): N cold/warm
+      runs, median and p90, machine info. Used for every startup number
+
+#### M2: Text model (`patina-text`)
+- [ ] Multicursor: selection set with normalise/merge, edits applied to
+      all selections, column (box) selection
+- [ ] Undo tree with grouping (typing runs, one multicursor edit = one
+      step), selection restore on undo; `undo`/`redo` plus tree navigation
+- [ ] Grapheme-aware motions (`unicode-segmentation`), word motions with
+      VS Code-like word separators, line operations (move/copy line,
+      indent/outdent, toggle comment hook)
+- [ ] File I/O: encoding detection (`chardetng` + `encoding_rs`), line
+      ending detection and preservation, atomic save, BOM handling,
+      read-only/large-file mode
+- [ ] Property tests for all of the above against a naive model; criterion
+      benches for multicursor edits (1, 100 and 10k carets)
+
+#### M3: UI toolkit (`patina-ui`), the largest and riskiest milestone
+- [ ] **ADR 0003: widget architecture.** Retained widget tree vs. a
+      view-function + diffing model; how state, events and invalidation
+      flow; layout with `taffy` (MIT) vs. our own. Write it before coding
+- [ ] GPU bring-up per `docs/perf.md`: one backend with fallback, init on
+      a thread from `main()`, remember the last good adapter/backend.
+      Measure GL-first and a softbuffer first frame, then pick one
+- [ ] Renderer from the spike: quads with rounded corners and borders,
+      text, clipping, layers, icons (SVG or icon font, see open decisions)
+- [ ] No continuous redraw: frames only on input, animation or async
+      results; damage-region tracking. Idle CPU ≈ 0 is a test
+- [ ] Input routing, focus and focus ring, keyboard navigation, pointer
+      capture, hover and cursor icons, scrolling containers with momentum
+- [ ] Widgets: label, button, text input (single line, IME-capable),
+      virtualised list and tree, tabs, split panes, popup/menu, tooltip
+- [ ] Accessibility: every widget maps to AccessKit nodes; verify with
+      Orca. Design full-document exposure for the editor (ADR 0001 risk)
+- [ ] Theme tokens (`patina-theme`): colors, spacing, radii, type scale,
+      motion. Own "Verdigris" dark and light themes, WCAG AA checked
+
+#### M4: Editor view (`patina-editor`)
+- [ ] Rendering from `patina-text`: multiple carets and selections,
+      current line, gutter, horizontal scroll, soft wrap
+- [ ] Mouse: click, double/triple click (word/line), drag, alt-click
+      adding a caret, column selection
+- [ ] IME: pre-edit inline, candidate window placement for the primary
+      caret. Manual test matrix: fcitx5 + IBus × Wayland + X11
+- [ ] Clipboard via `arboard` (MIT/Apache; Wayland data-control) plus the
+      primary selection; multicursor copy/paste semantics as in VS Code
+- [ ] Shaping ahead of the scroll direction on a worker; style-aware line
+      cache. Re-measure the keystroke and 100 MB scroll benches
+
+#### M5: Workbench shell (`patina-workbench`)
+- [ ] Layout: activity bar, side bar, editor groups (split, drag tabs),
+      bottom panel, status bar; restore layout per workspace
+- [ ] Command registry with VS Code-compatible command IDs; command
+      palette (fuzzy, recently used, keybinding hints)
+- [ ] Keybinding engine with `when`-clause expressions and context keys;
+      default keymap matching VS Code defaults on Linux
+- [ ] Settings: JSONC user/workspace `settings.json` (`jsonc-parser`, MIT),
+      a schema registry for core settings, import of VS Code
+      `settings.json` and `keybindings.json`
+
+#### M6: Workspace (`patina-workspace`)
+- [ ] Open folder, file tree (virtualised) honouring `.gitignore`
+      (`ignore`), live updates (`notify`, CC0), file operations
+- [ ] Fuzzy file open (Ctrl+P). Matcher choice is an open decision
+      (`nucleo` is MPL-2.0)
+- [ ] In-buffer find/replace: regex, case/word toggles, select all matches
+      into carets
+- [ ] Workspace search (`ignore` + `grep-searcher`/`grep-regex` or `regex`
+      directly), streaming results in a panel, replace in files
+
+#### M7: Syntax and themes (`patina-syntax`, `patina-theme`)
+- [ ] **ADR 0004: highlighting.** Tree-sitter (MIT) as the core
+      highlighter with incremental reparse on edits. How it coexists with
+      **TextMate grammars**, which many VS Code language extensions
+      contribute *instead of* tree-sitter grammars (relevant for Phase 2).
+      Grammar distribution: statically linked vs. loaded at runtime
+      (shared objects or tree-sitter's wasm loader)
+- [ ] Bundled grammars for Rust, TOML, JSON, Markdown, JS/TS, Python, C,
+      Go, YAML, shell, each license-checked and listed in
+      `THIRD_PARTY_NOTICES` if code is vendored
+- [ ] Mapping from tree-sitter capture names to TextMate scopes, so VS Code
+      themes' `tokenColors` apply; `semanticTokenColors` for LSP tokens
+- [ ] VS Code theme import: JSON themes (`colors`, `tokenColors`,
+      `semanticTokenColors`), mapped onto Patina's tokens with documented
+      fallbacks for unmapped keys
+
+#### M8: LSP (`patina-lsp`)
+- [ ] Client on `patina-rpc` with `lsp-types` (MIT): lifecycle, document
+      sync (incremental), cancellation, progress, multiple servers per
+      workspace
+- [ ] Server configuration per language. **No automatic downloads**
+      (network rule): Patina finds servers on `PATH` or in settings and
+      says clearly when one is missing
+- [ ] Diagnostics (inline and in the Problems panel), completion (popup,
+      snippets, resolve), hover, go-to-definition, plus document symbols
+      if cheap
+- [ ] Latency check: typing with completion active stays within the
+      keystroke budget (async, never blocking a frame)
+
+#### M9: Integrated terminal (`patina-terminal`)
+- [ ] `alacritty_terminal` (Apache-2.0) for VT parsing and grid state,
+      `portable-pty` (MIT) for the PTY; rendering through `patina-ui`
+- [ ] Panel integration: multiple terminals, the user's shell, cwd =
+      workspace, copy/paste, scrollback, selection, links (open file:line)
+
+#### M10: Hardening and the exit review
+- [ ] Every budget re-measured on reference machine A with the startup
+      harness and benches. CI runs the non-GPU benches for regressions
+- [ ] Manual test matrix recorded (IME, Orca, Wayland/X11, HiDPI and
+      fractional scaling)
+- [ ] Generated third-party license bundle for release builds
+- [ ] Re-check the advisory ignores in `deny.toml`
+- [ ] Retire `spikes/ui-spike`, and `spikes/gpui-hello` unless still useful
+- [ ] Phase 1 summary for the maintainer, then plan Phase 2
+
+### Open decisions for Phase 1 (maintainer)
+
+| # | Decision | Needed by | Proposed default |
+|---|---|---|---|
+| D1 | Icon set, and mapping extension codicon *names* to our glyphs | M3 | Lucide (ISC), name mapping allowed |
+| D2 | Fuzzy matcher license: `nucleo` is MPL-2.0 (file-level copyleft), not in `deny.toml`'s allow-list | M5/M6 | Keep MPL out: use `frizbee` (MIT) or write our own |
+| D3 | Bundled coding font, or system monospace only | M3 | Bundle one OFL font (e.g. JetBrains Mono) as a fallback; the system font stays the default |
+| D4 | Language servers are never downloaded automatically, only found on `PATH` or configured | M8 | Yes (follows the network rule) |
+
+### Risks
+
+- **Widget toolkit scope (M3):** the biggest cost of ADR 0001. Mitigation:
+  ADR 0003 first, build widgets only as the workbench needs them, borrow
+  layout from `taffy`.
+- **Startup budget:** driver-dominated (see `docs/perf.md`). It may need
+  GL-first or a CPU first frame. Decide with data in M3.
+- **TextMate vs. tree-sitter:** affects Phase 2 compatibility. Settle it in
+  ADR 0004 before the highlighting code hardens.
+- **Transitive advisories** (zbus stack, quick-xml, ttf-parser): re-check
+  at M3 and M10.
 
 ## Phase 2: extension compatibility (outline)
 
 - [ ] Protocol v1 between core and host (document sync, provider registration, cancellation)
 - [ ] `vscode.*` namespaces: commands, workspace, window, languages providers, diagnostics, status bar, tree views, configuration
+- [ ] TextMate grammar support for extension-contributed languages (per ADR 0004)
 - [ ] Port MIT modules from microsoft/vscode where cheaper (`extHostTypes`, URI, type converters), with headers and notices
 - [ ] Open VSX client: search, install, update (user-initiated only), signature verification
 - [ ] Top 30 open extensions tracked in `docs/compat.md`
