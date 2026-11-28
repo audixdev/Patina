@@ -13,6 +13,9 @@ patina-text.workspace = true
 patina-syntax.workspace = true
 patina-ui.workspace = true
 patina-theme.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true
