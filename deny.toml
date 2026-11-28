@@ -1,0 +1,60 @@
+# cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
+# Run: cargo deny check
+
+[graph]
+all-features = true
+
+[advisories]
+# Fail on known vulnerabilities and unmaintained crates we depend on directly.
+version = 2
+yanked = "deny"
+# Every ignore needs a reason and is re-reviewed each phase (docs/roadmap.md).
+# All of these are transitive and only reachable from spikes/ui-spike today.
+ignore = [
+    # quick-xml 0.38 via accesskit_unix -> zbus -> zbus_xml (parses D-Bus
+    # introspection XML from session-bus peers). Fixed in quick-xml >= 0.41;
+    # waiting on zbus_xml. Re-check before Phase 1 ships AccessKit.
+    { id = "RUSTSEC-2026-0194", reason = "transitive via accesskit_unix/zbus_xml; no fixed zbus_xml yet" },
+    { id = "RUSTSEC-2026-0195", reason = "transitive via accesskit_unix/zbus_xml; no fixed zbus_xml yet" },
+    # Unmaintained, no known vulnerability.
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser via fontdb/cosmic-text; tracked in roadmap (font stack review)" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant via accesskit_unix (zbus); tracked in roadmap" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names via accesskit_unix (zbus); tracked in roadmap" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via accesskit_unix (zbus); tracked in roadmap" },
+]
+
+[licenses]
+version = 2
+# Permissive licenses compatible with shipping Patina as MIT OR Apache-2.0.
+# Anything else (GPL/AGPL/LGPL, SSPL, proprietary) needs an ADR first.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # No network/telemetry stacks in the editor core without an ADR.
+    { crate = "reqwest", reason = "network access needs an ADR (no telemetry, user-initiated installs only)" },
+    { crate = "sentry", reason = "no telemetry" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -1,0 +1,122 @@
+# Patina — project guide for contributors and AI agents
+
+Patina is an open-source, fast, lightweight **native** GUI code editor that runs
+VS Code extensions through a VS Code-compatible extension host.
+
+Keep this file current: when a goal, budget, rule or architectural decision
+changes, update it in the same change.
+
+## Goals
+
+- Native GUI app (not Electron). GPU-rendered editor, low memory, instant startup.
+- Runs VS Code extensions (.vsix, from Open VSX) through a VS Code-compatible
+  extension host.
+- No Microsoft services: no telemetry, no Microsoft Marketplace, no proprietary
+  Microsoft extensions. Default extension registry is Open VSX.
+- Licensed `MIT OR Apache-2.0` (dual, Rust-ecosystem convention).
+- Linux first, then macOS and Windows.
+
+## UI and design direction
+
+Familiar to VS Code/VSCodium users, visibly its own product.
+
+Match (functional conventions): activity bar, side bar, editor groups with
+tabs, bottom panel (terminal, problems, output), status bar, command palette;
+default keybindings, command names and settings concepts so extension
+contributions (commands, views, keybindings, configuration) map across;
+import of VS Code color themes (TextMate + semantic token rules), keybinding
+and settings files.
+
+Differentiate (own visual identity): own name, logo, icon, wordmark; never
+use "Visual Studio Code"/"VS Code"/"VSCodium" branding in the UI except
+factual compatibility statements ("runs VS Code extensions"). Own default
+themes with an original palette, own spacing, radii, typography, animation and
+iconography. Icons: openly licensed (attribution in THIRD_PARTY_NOTICES) or
+our own — never VS Code's product icons/logo. Fonts: system UI fonts and
+bundled open fonts only. Do not copy VS Code CSS, layout code or pixel assets.
+
+When unsure whether an element is too close to VS Code branding/assets: note
+it in `docs/design-notes.md` and ask the maintainer.
+
+## Architecture
+
+```
+Rust core (native GUI)                  Node extension host (separate process)
+- rope buffer, undo tree, multicursor <-- RPC -->  - vscode.* API shim
+- tree-sitter highlighting                         - loads .vsix extensions
+- wgpu text rendering                              - started lazily
+- file tree, search, git, terminal
+- LSP and DAP clients                   System webview (wry): extension
+                                        webviews only, never the main UI
+```
+
+Decisions so far (see `docs/adr/`; both **proposed**, awaiting maintainer
+sign-off after Phase 0):
+- ADR 0001 — UI: custom renderer on winit + wgpu + glyphon/cosmic-text,
+  AccessKit for accessibility (GPUI evaluated and not chosen).
+- ADR 0002 — Extension host: own Node host, own `vscode` shim, JSON-RPC over
+  stdio (LSP-style framing); selectively port MIT extHost code later.
+
+Known pitfalls:
+- GPU bring-up dominates startup. Never let wgpu initialise all backends;
+  see `docs/perf.md`.
+- Some hosts export `NIX_LDFLAGS=-L/usr/lib` (FHS glibc). `shell.nix`
+  strips it; without that, binaries link against the wrong glibc.
+
+Repository layout:
+- `crates/` — Rust workspace crates (`patina-text`, `patina-exthost`, …).
+- `exthost/` — Node extension host (plain JS, no build step yet).
+- `spikes/` — throwaway Phase 0 experiments; not shipped.
+- `docs/` — ADRs, roadmap, perf, compat, design notes.
+
+Dev environment: `nix-shell` (see `shell.nix`) provides Rust, cargo-deny,
+Node and the Wayland/X11/Vulkan libraries. Outside Nix: stable Rust ≥ 1.85,
+Node ≥ 20, and your distro's wayland/xkbcommon/vulkan dev packages.
+
+## Performance budgets
+
+Targets; verify with benchmarks and record results in `docs/perf.md`.
+Never claim a budget is met without a measurement.
+
+| Metric | Budget |
+|---|---|
+| Cold start to interactive window | < 150 ms |
+| Idle RAM, no extensions active | < 150 MB |
+| Keystroke-to-pixel latency, 10k-line file | < 8 ms p99 |
+| Open + scroll a 100 MB text file | smooth, no UI freeze |
+| Extension host start | lazy, only when an extension activates |
+
+## Licensing and clean-room rules
+
+- microsoft/vscode source is MIT. We MAY study and reuse its extension host
+  code (`src/vs/workbench/api/`, the RPC protocol) — preserve the MIT notice
+  in `THIRD_PARTY_NOTICES` and add per-file headers on any ported file.
+- Do NOT copy or depend on Microsoft proprietary code or binaries (Pylance,
+  Remote-SSH, C# Dev Kit, Live Share, VS Code branding, product.json with
+  Microsoft endpoints, the Microsoft Marketplace).
+- Check the license of every dependency; `deny.toml` is enforced in CI.
+- UI similarity is limited to functional conventions. Visual identity,
+  branding, icons and themes are our own or openly licensed with attribution.
+
+## Process rules
+
+- Plan before coding in each phase; the task list lives in `docs/roadmap.md`.
+- Small, focused commits with clear messages. **The maintainer makes all
+  commits — agents leave changes uncommitted.**
+- Tests for core crates (property tests for the buffer). CI: fmt, clippy,
+  test, cargo-deny.
+- Criterion benchmarks for budgeted metrics; numbers go in `docs/perf.md`.
+- Significant decisions become ADRs in `docs/adr/`. If a decision is hard to
+  reverse, or a license/API detail is uncertain, stop and ask.
+- No telemetry. No network calls other than user-initiated extension installs
+  and (opt-in) update checks.
+
+## Commands
+
+```bash
+nix-shell --run "cargo test --workspace"
+nix-shell --run "cargo clippy --workspace --all-targets -- -D warnings"
+nix-shell --run "cargo deny check"
+nix-shell --run "cargo run -p ui-spike --release"      # Phase 0 UI spike
+nix-shell --run "cargo run -p exthost-spike"           # Phase 0 ext host spike
+```

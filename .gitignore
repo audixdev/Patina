@@ -1,0 +1,6 @@
+/target
+/spikes/gpui-hello/target
+/spikes/gpui-hello/Cargo.lock
+node_modules/
+*.vsix
+.direnv/
