@@ -73,6 +73,15 @@ Known pitfalls:
   `builtin_keymap = false` and get `Event::Command`s. Application code
   that changes focus or sends commands uses `Ui::focus_later` /
   `Ui::post`, so widgets get the real text measurer, not `MonoMeasure`.
+- `Ui::update` restyles the widget (layout + accessibility pass); for
+  paint-only state (highlights) use `Ui::update_paint`. App-level
+  debouncing uses `Ui::request_action_timer` (`ActionKind::Timer`).
+- File watching is non-recursive on purpose (root, expanded folders,
+  folders of open files; `patina_workspace::watch`): recursive inotify
+  on `target/`/`node_modules/` is slow and hits `max_user_watches`.
+  Quick Open and search walk the tree when they run.
+- `patina --command 'ID [JSON args]'` runs commands after startup
+  (manual tests, screenshots, benches with the find bar open).
 
 Repository layout:
 - `crates/` — Rust workspace crates. Dependency direction (see
@@ -150,6 +159,8 @@ nix-shell --run "cargo run -p patina-app -- PATH"      # the patina binary
 nix-shell --run "scripts/bench-startup.sh -n 20"       # startup benchmark (build --release first)
 nix-shell --run "target/release/patina --bench-type 1000 FILE"   # keystroke -> GPU done
 nix-shell --run "target/release/patina --bench-scroll 500 FILE"  # page-jump scrolling
+nix-shell --run "cargo bench -p patina-workspace"      # Quick Open matcher (100k paths)
+nix-shell --run "cargo bench -p patina-text --bench find"        # in-buffer find
 nix-shell --run "cargo run -p ui-spike --release"      # Phase 0 UI spike
 nix-shell --run "cargo run -p exthost-spike"           # Phase 0 ext host spike
 ```

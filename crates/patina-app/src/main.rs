@@ -102,6 +102,7 @@ fn main() -> ExitCode {
         state_dir: Some(paths.state.clone()),
         // Benchmarks start from the default layout, not the saved one.
         fresh_layout: args.bench.is_some(),
+        commands: args.commands.clone(),
     });
     let mut opts = RunOptions::new(title);
     opts.gpu = gpu;

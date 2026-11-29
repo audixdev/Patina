@@ -13,6 +13,10 @@
 //! └─ popups (palette, menus), hidden when closed
 //! ```
 //!
+//! Submodules (M6): `find_bar` (in-editor find/replace), `quick_open`
+//! (Ctrl+P, Ctrl+G), `search_view` (workspace search), `files` (explorer
+//! file operations and file watching).
+//!
 //! Every editor tab owns an `EditorView`; only the active one in a group
 //! is shown. Split Editor copies the document into the new group (a model
 //! shared between groups comes later; see `docs/handoff.md`).
@@ -44,6 +48,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod files;
+mod find_bar;
+mod quick_open;
+mod search_view;
+
 #[derive(Clone, Debug, Default)]
 pub struct ShellConfig {
     /// The opened folder (or a file's parent).
@@ -58,6 +67,9 @@ pub struct ShellConfig {
     pub state_dir: Option<PathBuf>,
     /// Start with the default layout instead of the saved one (benches).
     pub fresh_layout: bool,
+    /// Commands to run after startup (`--command`): an ID, optionally
+    /// followed by a space and JSON arguments.
+    pub commands: Vec<String>,
 }
 
 pub enum ShellMsg {
@@ -73,6 +85,31 @@ pub enum ShellMsg {
         path: PathBuf,
         revision: u64,
         result: Result<(), String>,
+    },
+    /// The workspace's files were listed (Quick Open); `None`: cancelled.
+    Files {
+        index: Option<std::sync::Arc<patina_workspace::quick_open::PathIndex>>,
+        took: Duration,
+    },
+    /// The watcher saw changes.
+    FsChanged(patina_workspace::watch::Changes),
+    /// An open file changed on disk and was read again.
+    Reloaded {
+        doc: u64,
+        result: Result<Buffer, String>,
+    },
+    SearchBatch {
+        generation: u64,
+        files: Vec<patina_workspace::search::FileMatches>,
+    },
+    SearchDone {
+        generation: u64,
+        result: Result<patina_workspace::search::SearchStats, String>,
+        took: Duration,
+    },
+    ReplacedInFiles {
+        results: Vec<(PathBuf, Result<usize, String>)>,
+        in_editors: usize,
     },
 }
 
@@ -109,6 +146,11 @@ struct Doc {
     focus_on_load: bool,
     /// The dirty state the tab shows (to refresh tabs only on change).
     shown_dirty: bool,
+    /// Select (line, char columns) when the file has loaded.
+    select_on_load: Option<(usize, std::ops::Range<usize>)>,
+    /// The file's modification time when we last read or wrote it (the
+    /// watcher skips our own saves).
+    mtime: Option<std::time::SystemTime>,
 }
 
 fn doc_title(path: Option<&Path>, untitled: Option<usize>) -> String {
@@ -158,6 +200,8 @@ struct Group {
     empty: WidgetId,
     docs: Vec<Doc>,
     active: Option<usize>,
+    /// The find bar, built when first opened.
+    find: Option<find_bar::FindBar>,
 }
 
 /// Side bar views, in activity bar order: (command, title, icon, empty text).
@@ -172,7 +216,7 @@ const VIEWS: &[(&str, &str, Icon, &str)] = &[
         "workbench.view.search",
         "Search",
         Icon::Search,
-        "Workspace search arrives in M6.",
+        "Open a folder to search its files.",
     ),
     (
         "workbench.view.scm",
@@ -217,6 +261,25 @@ enum PaletteMode {
     Import(Vec<PathBuf>),
     /// A path for Save As (the input is the path).
     SaveAs(u64),
+    /// Quick Open (Ctrl+P), also Go to Line with a `:` prefix.
+    Files,
+    /// A name for a new file / folder in this folder, or a new name.
+    NewFile(PathBuf),
+    NewFolder(PathBuf),
+    Rename(PathBuf),
+}
+
+impl PaletteMode {
+    /// Modes where the input is the answer (no list).
+    fn takes_text(&self) -> bool {
+        matches!(
+            self,
+            PaletteMode::SaveAs(_)
+                | PaletteMode::NewFile(_)
+                | PaletteMode::NewFolder(_)
+                | PaletteMode::Rename(_)
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -256,6 +319,10 @@ enum MenuKind {
     CloseDoc(u64),
     /// Unsaved changes when quitting.
     Quit,
+    /// Confirm deleting a file or folder.
+    Delete { path: PathBuf, permanent: bool },
+    /// Confirm Replace All in the Search view.
+    ReplaceInFiles,
 }
 
 #[derive(Default)]
@@ -317,6 +384,19 @@ pub struct Shell {
     close_after_save: HashSet<u64>,
     quit_after_save: bool,
     discard_on_quit: bool,
+    find: find_bar::FindState,
+    search: search_view::SearchState,
+    quick: quick_open::QuickState,
+    watcher: Option<patina_workspace::watch::Watcher>,
+    /// The explorer row a context menu was opened on.
+    explorer_context: Option<PathBuf>,
+    /// Select this path in the explorer once its row exists.
+    pending_reveal: Option<PathBuf>,
+}
+
+/// A file's modification time, if readable.
+fn mtime_of(p: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 fn lp(v: f32) -> LengthPercentage {
@@ -410,7 +490,8 @@ impl Shell {
         for p in &problems {
             tracing::warn!("{p}");
         }
-        let explorer = Explorer::new(config.folder.clone());
+        let mut explorer = Explorer::new(config.folder.clone());
+        explorer.hide_ignored = settings.bool("explorer.excludeGitIgnore");
         let mut s = Self {
             config,
             ids: Ids::default(),
@@ -433,6 +514,12 @@ impl Shell {
             close_after_save: HashSet::new(),
             quit_after_save: false,
             discard_on_quit: false,
+            find: Default::default(),
+            search: Default::default(),
+            quick: Default::default(),
+            watcher: None,
+            explorer_context: None,
+            pending_reveal: None,
         };
         s.index_keys();
         s
@@ -603,6 +690,8 @@ impl Shell {
                     Label::new(self.folder_name().to_uppercase()).role(TextRole::Caption),
                 );
                 self.ids.tree = Some(ui.add_to(v, Tree::new("Files", self.explorer.model())));
+            } else if i == 1 && self.config.folder.is_some() {
+                self.build_search_view(ui, v);
             } else {
                 let c = ui.add_to(
                     v,
@@ -792,6 +881,7 @@ impl Shell {
                 empty,
                 docs: Vec::new(),
                 active: None,
+                find: None,
             },
         );
         if self.groups.len() > 1 && self.active_group >= at {
@@ -936,6 +1026,8 @@ impl Shell {
             saving: false,
             focus_on_load: focus,
             shown_dirty: false,
+            select_on_load: None,
+            mtime: None,
         });
         let i = grp.docs.len() - 1;
         self.activate(ui, g, i, focus);
@@ -1076,11 +1168,16 @@ impl Shell {
         }
         ui.set_hidden(grp.empty, true);
         let view = grp.docs[i].view;
+        let path = grp.docs[i].path.clone();
         self.active_group = g;
         if focus && !grp.docs[i].loading {
             ui.focus_later(Some(view));
         }
+        if let Some(p) = path {
+            self.quick.note_recent(&p);
+        }
         self.refresh_tabs(ui);
+        self.refresh_find(ui, g, find_bar::Refresh::Keep);
         self.update_status(ui);
     }
 
@@ -1551,19 +1648,6 @@ impl Shell {
 
     // ----- explorer --------------------------------------------------------------
 
-    fn read_dir_async(&self, dir: PathBuf) {
-        let Some(proxy) = self.proxy.clone() else {
-            return;
-        };
-        std::thread::Builder::new()
-            .name("patina-list-dir".into())
-            .spawn(move || {
-                let r = crate::explorer::read_dir(&dir).map_err(|e| e.to_string());
-                proxy(ShellMsg::Dir(dir, r));
-            })
-            .ok();
-    }
-
     fn refresh_tree(&self, ui: &mut Ui, selected: Option<usize>) {
         if let Some(t) = self.ids.tree {
             let model = self.explorer.model();
@@ -1587,6 +1671,39 @@ impl Shell {
             PaletteMode::Commands => ("Type the name of a command".to_owned(), String::new()),
             PaletteMode::Themes => ("Select Color Theme".to_owned(), String::new()),
             PaletteMode::Import(_) => ("Import from".to_owned(), String::new()),
+            PaletteMode::Files => (
+                "Search files by name (append :line to go to a line, or type : alone)".to_owned(),
+                String::new(),
+            ),
+            PaletteMode::NewFile(dir) | PaletteMode::NewFolder(dir) => {
+                let what = if matches!(mode, PaletteMode::NewFile(_)) {
+                    "file"
+                } else {
+                    "folder"
+                };
+                let rel = self
+                    .config
+                    .folder
+                    .as_ref()
+                    .and_then(|f| dir.strip_prefix(f).ok())
+                    .map(|r| r.display().to_string())
+                    .unwrap_or_else(|| dir.display().to_string());
+                let place = if rel.is_empty() {
+                    "the folder root".to_owned()
+                } else {
+                    rel
+                };
+                (
+                    format!("New {what} in {place}: type a name and press Enter"),
+                    String::new(),
+                )
+            }
+            PaletteMode::Rename(p) => (
+                "Rename: type the new name and press Enter".to_owned(),
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
             PaletteMode::SaveAs(id) => {
                 let name = self
                     .find_doc(*id)
@@ -1631,13 +1748,17 @@ impl Shell {
         let (Some(input), Some(list)) = (self.ids.palette_input, self.ids.palette_list) else {
             return;
         };
-        let Some((mode, rows, _)) = &mut self.palette else {
-            return;
-        };
         let query = ui
             .widget::<TextInput>(input)
             .map(|t| t.text().to_owned())
             .unwrap_or_default();
+        let file_rows = match &self.palette {
+            Some((PaletteMode::Files, _, _)) => Some(self.quick_rows(ui, &query)),
+            _ => None,
+        };
+        let Some((mode, rows, _)) = &mut self.palette else {
+            return;
+        };
         let theme_name = self.settings.str("workbench.colorTheme").to_owned();
         *rows = match mode {
             PaletteMode::Commands => self
@@ -1697,7 +1818,11 @@ impl Shell {
                     positions: Vec::new(),
                 })
                 .collect(),
-            PaletteMode::SaveAs(_) => Vec::new(),
+            PaletteMode::Files => file_rows.unwrap_or_default(),
+            PaletteMode::SaveAs(_)
+            | PaletteMode::NewFile(_)
+            | PaletteMode::NewFolder(_)
+            | PaletteMode::Rename(_) => Vec::new(),
         };
         let model = Rows(rows.clone());
         let any = !rows.is_empty();
@@ -1707,7 +1832,7 @@ impl Shell {
                 l.select(0);
             }
         });
-        let hide = matches!(mode, PaletteMode::SaveAs(_));
+        let hide = mode.takes_text();
         ui.set_hidden(list, hide);
         ui.request_paint(list);
     }
@@ -1748,6 +1873,22 @@ impl Shell {
                 .and_then(|l| ui.widget::<VirtualList>(l))
                 .and_then(|l| l.selected())
         });
+        let query = self
+            .ids
+            .palette_input
+            .and_then(|i| ui.widget::<TextInput>(i))
+            .map(|t| t.text().to_owned())
+            .unwrap_or_default();
+        if matches!(
+            mode,
+            PaletteMode::NewFile(_) | PaletteMode::NewFolder(_) | PaletteMode::Rename(_)
+        ) {
+            self.close_palette(ui);
+            if !query.trim().is_empty() {
+                self.file_name_accepted(ui, mode, &query);
+            }
+            return;
+        }
         if let PaletteMode::SaveAs(id) = mode {
             let text = self
                 .ids
@@ -1791,7 +1932,11 @@ impl Shell {
             }
             PaletteMode::Themes => self.set_theme_setting(ui, &row.id),
             PaletteMode::Import(_) => self.import_from(ui, &PathBuf::from(&row.id)),
-            PaletteMode::SaveAs(_) => {}
+            PaletteMode::Files => self.quick_accept(ui, &row, &query),
+            PaletteMode::SaveAs(_)
+            | PaletteMode::NewFile(_)
+            | PaletteMode::NewFolder(_)
+            | PaletteMode::Rename(_) => {}
         }
     }
 
@@ -1951,6 +2096,16 @@ impl Shell {
                     }
                     1 => self.close_doc(ui, g, k, true),
                     _ => {}
+                }
+            }
+            MenuKind::Delete { path, permanent } => {
+                if i == 0 {
+                    self.delete_confirmed(ui, path, permanent);
+                }
+            }
+            MenuKind::ReplaceInFiles => {
+                if i == 0 {
+                    self.replace_in_files(ui);
                 }
             }
             MenuKind::Quit => match i {
@@ -2179,6 +2334,34 @@ impl Shell {
                 }
             }
             "workbench.action.reloadSettings" => self.reload_settings(ui),
+            "workbench.action.quickOpen" => self.open_quick(ui, ""),
+            "workbench.action.gotoLine" => self.open_quick(ui, ":"),
+            "actions.find" => self.open_find(ui, false),
+            "editor.action.startFindReplaceAction" => self.open_find(ui, true),
+            "editor.action.nextMatchFindAction" => self.find_step(ui, true),
+            "editor.action.previousMatchFindAction" => self.find_step(ui, false),
+            "editor.action.selectAllMatches" => self.find_select_all(ui),
+            "closeFindWidget" => self.close_find(ui),
+            "toggleFindCaseSensitive" => self.toggle_find_option(ui, find_bar::Toggle::Case),
+            "toggleFindWholeWord" => self.toggle_find_option(ui, find_bar::Toggle::Word),
+            "toggleFindRegex" => self.toggle_find_option(ui, find_bar::Toggle::Regex),
+            "editor.action.replaceOne" => self.find_replace_one(ui),
+            "editor.action.replaceAll" => self.find_replace_all(ui),
+            "workbench.action.findInFiles" => self.open_search_with(ui, false, args.as_ref()),
+            "workbench.action.replaceInFiles" => self.open_search_with(ui, true, args.as_ref()),
+            "editor.actions.findWithArgs" => self.find_with_args(ui, args.as_ref()),
+            "search.action.clearSearchResults" => self.clear_search(ui),
+            "search.action.refreshSearchResults" => self.run_search(ui),
+            "search.action.collapseSearchResults" => self.collapse_search(ui),
+            "explorer.newFile" => self.explorer_new(ui, false),
+            "explorer.newFolder" => self.explorer_new(ui, true),
+            "renameFile" => self.explorer_rename(ui),
+            "moveFileToTrash" => self.explorer_delete(ui, false),
+            "deleteFile" => self.explorer_delete(ui, true),
+            "copyFilePath" => self.copy_path(ui, false),
+            "copyRelativeFilePath" => self.copy_path(ui, true),
+            "workbench.files.action.refreshFilesExplorer" => self.refresh_explorer(ui),
+            "workbench.files.action.showActiveFileInExplorer" => self.reveal_active(ui),
             "workbench.action.quit" => {
                 if self.close_requested(ui) {
                     ui.request_exit();
@@ -2268,6 +2451,7 @@ impl Shell {
         if let Some(root) = self.config.folder.clone() {
             self.explorer.mark_loading(&root);
             self.read_dir_async(root);
+            self.start_watcher();
         }
         if self.active_view().is_none() && self.config.folder.is_none() {
             // Start typing right away in an empty window.
@@ -2289,6 +2473,19 @@ impl Shell {
         }
         self.refresh_tabs(ui);
         self.update_status(ui);
+        for c in self.config.commands.clone() {
+            let (id, args) = match c.split_once(' ') {
+                Some((id, json)) => match serde_json::from_str::<Json>(json) {
+                    Ok(a) => (id.to_owned(), Some(a)),
+                    Err(e) => {
+                        self.set_message(ui, format!("--command {id}: bad arguments: {e}"));
+                        continue;
+                    }
+                },
+                None => (c.clone(), None),
+            };
+            self.run(ui, &id, args);
+        }
     }
 
     // ----- context keys -----------------------------------------------------------
@@ -2355,6 +2552,8 @@ impl Shell {
                 }
             }
         }
+        self.find_context(ui, &mut c);
+        self.search_context(ui, &mut c);
         for k in self.settings.keys() {
             let v = match self.settings.get(&k) {
                 Some(Json::Bool(b)) => Value::Bool(*b),
@@ -2496,6 +2695,9 @@ impl Shell {
         if dirty != self.groups[g].docs[i].shown_dirty {
             self.refresh_tabs(ui);
         }
+        if self.groups[g].active == Some(i) {
+            self.refresh_find(ui, g, find_bar::Refresh::Keep);
+        }
         if g == self.active_group {
             self.update_status(ui);
         }
@@ -2577,6 +2779,7 @@ impl App for Shell {
             let (popup, menu) = (*popup, *menu);
             if src == popup && action.kind == ActionKind::Dismissed {
                 self.close_menu(ui);
+                self.explorer_context = None;
                 return;
             }
             if src == menu
@@ -2586,15 +2789,20 @@ impl App for Shell {
                 return;
             }
         }
+        if self.find_action(ui, &action) || self.search_action(ui, &action) {
+            return;
+        }
         // Explorer.
-        if Some(src) == ids.tree {
+        if Some(src) == self.ids.tree {
             match action.kind {
                 ActionKind::Expanded(i, open) => {
                     if let Some(dir) = self.explorer.set_expanded(i, open) {
                         self.read_dir_async(dir);
                     }
                     self.refresh_tree(ui, Some(i));
+                    self.sync_watches();
                 }
+                ActionKind::ContextMenu(i) => self.explorer_context_menu(ui, i),
                 ActionKind::Activated(i) => {
                     if let Some(row) = self.explorer.row(i).cloned() {
                         let g = self.active_group;
@@ -2606,7 +2814,7 @@ impl App for Shell {
             return;
         }
         // Panel tabs.
-        if Some(src) == ids.panel_tabs {
+        if Some(src) == self.ids.panel_tabs {
             if let ActionKind::TabSelected(i) = action.kind
                 && let Some(v) = PANEL_VIEWS.get(i)
             {
@@ -2672,15 +2880,24 @@ impl App for Shell {
 
     fn message(&mut self, ui: &mut Ui, msg: ShellMsg) {
         match msg {
+            ShellMsg::Files { index, took } => self.files_listed(ui, index, took),
+            ShellMsg::FsChanged(c) => self.fs_changed(ui, c),
+            ShellMsg::Reloaded { doc, result } => self.reloaded(ui, doc, result),
+            ShellMsg::SearchBatch { generation, files } => self.search_batch(ui, generation, files),
+            ShellMsg::SearchDone {
+                generation,
+                result,
+                took,
+            } => self.search_done(ui, generation, result, took),
+            ShellMsg::ReplacedInFiles {
+                results,
+                in_editors,
+            } => self.replaced_in_files(ui, results, in_editors),
             ShellMsg::Dir(dir, r) => match r {
                 Ok(entries) => {
-                    let sel = self
-                        .ids
-                        .tree
-                        .and_then(|t| ui.widget::<Tree>(t))
-                        .and_then(|t| t.selected());
                     self.explorer.loaded(dir, entries);
-                    self.refresh_tree(ui, sel);
+                    self.refresh_tree_keep(ui);
+                    self.sync_watches();
                 }
                 Err(e) => {
                     self.explorer.loaded(dir.clone(), Vec::new());
@@ -2716,6 +2933,7 @@ impl App for Shell {
                         editor.indent = indent;
                         ui.update::<EditorView, _>(view, |v| v.set_editor(editor));
                         let d = &mut self.groups[g].docs[i];
+                        d.mtime = mtime_of(&path);
                         d.encoding = encoding;
                         d.read_only = read_only;
                         d.lossy = lossy;
@@ -2726,6 +2944,18 @@ impl App for Shell {
                                 encoding.name()
                             );
                             self.set_message(ui, msg);
+                        }
+                        if let Some((line, cols)) = self.groups[g].docs[i].select_on_load.take() {
+                            ui.update::<EditorView, _>(view, |v| {
+                                let b = v.editor().buffer();
+                                let a = b.line_col_to_char(line, cols.start);
+                                let z = b.line_col_to_char(line, cols.end);
+                                v.editor_mut()
+                                    .set_selections(patina_text::Selections::single(
+                                        patina_text::Selection::new(a, z),
+                                    ));
+                                v.request_reveal();
+                            });
                         }
                         let wanted = std::mem::take(&mut self.groups[g].docs[i].focus_on_load);
                         if wanted
@@ -2738,7 +2968,10 @@ impl App for Shell {
                         }
                         ui.request_paint(view);
                         self.refresh_tabs(ui);
+                        self.invalidate_find(g);
+                        self.refresh_find(ui, g, find_bar::Refresh::Keep);
                         self.update_status(ui);
+                        self.sync_watches();
                     }
                     Err(e) => {
                         tracing::warn!(path = %path.display(), "cannot open: {e}");
@@ -2759,6 +2992,9 @@ impl App for Shell {
                 }
                 match result {
                     Ok(()) => {
+                        if let Some((g, i)) = found {
+                            self.groups[g].docs[i].mtime = mtime_of(&path);
+                        }
                         let mut saved = None;
                         if let Some((g, i)) = found {
                             let view = self.groups[g].docs[i].view;

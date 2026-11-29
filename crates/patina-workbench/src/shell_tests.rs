@@ -2,6 +2,7 @@
 //! worker threads reporting through a channel instead of the event loop.
 
 use super::*;
+use patina_text::{Selection, Selections};
 use patina_ui::MonoMeasure;
 use patina_ui::geom::Size;
 use std::sync::mpsc::{Receiver, channel};
@@ -38,6 +39,7 @@ fn config(dir: &Path) -> ShellConfig {
         config_dir: Some(dir.join("config")),
         state_dir: Some(dir.join("state")),
         fresh_layout: false,
+        commands: Vec::new(),
     }
 }
 
@@ -89,7 +91,9 @@ impl H {
                     .explorer
                     .root
                     .as_ref()
-                    .is_some_and(|r| self.shell.explorer.is_loading(r));
+                    .is_some_and(|r| self.shell.explorer.is_loading(r))
+                || self.shell.quick.walking.is_some()
+                || self.shell.search.running;
             let wait = if pending {
                 Duration::from_millis(200)
             } else {
@@ -134,6 +138,9 @@ impl H {
             ("home", NamedKey::Home),
             ("end", NamedKey::End),
             ("f1", NamedKey::F(1)),
+            ("f2", NamedKey::F(2)),
+            ("f3", NamedKey::F(3)),
+            ("delete", NamedKey::Delete),
         ];
         let ev = match named.iter().find(|(n, _)| *n == kp.key) {
             Some((_, k)) => KeyEvent::named(*k, mods),
@@ -183,6 +190,41 @@ impl H {
         let p = self.dir.join("project").join(rel);
         let g = self.shell.active_group;
         self.shell.open_path(&mut self.ui, g, p, true);
+        self.pump();
+    }
+
+    /// Pumps until `cond` holds (watcher events arrive with a delay).
+    fn wait_for(&mut self, mut cond: impl FnMut(&H) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(m) = self.rx.recv_timeout(Duration::from_millis(50)) {
+                self.shell.message(&mut self.ui, m);
+            }
+            self.pump();
+            if cond(self) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn active_editor(&self) -> &EditorView {
+        let v = self.shell.active_view().expect("an active editor");
+        self.ui.widget::<EditorView>(v).unwrap()
+    }
+
+    fn find_count(&self) -> String {
+        let b = self.shell.groups[self.shell.active_group]
+            .find
+            .as_ref()
+            .expect("find bar");
+        self.ui.widget::<Label>(b.count).unwrap().text().to_owned()
+    }
+
+    fn palette_text(&mut self, text: &str) {
+        let input = self.shell.ids.palette_input.unwrap();
+        self.ui.update::<TextInput, _>(input, |t| t.set_text(text));
+        self.shell.filter_palette(&mut self.ui);
         self.pump();
     }
 
@@ -527,4 +569,333 @@ fn splitting_a_loading_file_loads_it_in_the_new_group() {
     assert_eq!(h.active_text(), "alpha\n");
     h.key("ctrl+1");
     assert_eq!(h.active_text(), "alpha\n");
+}
+
+#[test]
+fn find_bar_finds_replaces_and_closes() {
+    let mut h = H::new("find");
+    std::fs::write(h.dir.join("project/f.txt"), "foo bar foo\nFoo foo\n").unwrap();
+    h.open("f.txt");
+    h.key("ctrl+f");
+    let g = h.shell.active_group;
+    let bar = h.shell.groups[g].find.as_ref().unwrap();
+    let (input, rinput) = (bar.input, bar.replace_input);
+    assert_eq!(h.ui.focused(), Some(input));
+    assert!(h.shell.find_visible(g));
+    // Seeded with the word at the caret.
+    assert_eq!(h.ui.widget::<TextInput>(input).unwrap().text(), "foo");
+    assert_eq!(h.active_editor().find_matches().len(), 4);
+    h.key("enter");
+    assert_eq!(h.active_editor().editor().primary().range(), 8..11);
+    assert_eq!(h.find_count(), "2 of 4");
+    h.key("shift+enter");
+    assert_eq!(h.active_editor().editor().primary().range(), 0..3);
+    h.key("alt+c");
+    assert_eq!(h.active_editor().find_matches().len(), 3, "case-sensitive");
+    h.key("alt+c");
+    // Typing narrows; a bad regex shows the error.
+    h.key("alt+r");
+    h.ui.update::<TextInput, _>(input, |t| t.set_text("(f"));
+    h.shell.action(
+        &mut h.ui,
+        Action {
+            source: input,
+            kind: ActionKind::TextChanged,
+        },
+    );
+    h.pump();
+    assert!(h.active_editor().find_matches().is_empty());
+    assert!(!h.find_count().contains("result"), "{}", h.find_count());
+    h.key("alt+r");
+    h.ui.update::<TextInput, _>(input, |t| t.set_text("foo"));
+    h.shell.action(
+        &mut h.ui,
+        Action {
+            source: input,
+            kind: ActionKind::TextChanged,
+        },
+    );
+    h.pump();
+    // Alt+Enter selects all matches.
+    h.key("alt+enter");
+    assert_eq!(h.active_editor().editor().selections().len(), 4);
+    // Replace all, then undo in one step.
+    h.key("ctrl+h");
+    assert!(
+        !h.ui
+            .is_hidden(h.shell.groups[g].find.as_ref().unwrap().replace_row)
+    );
+    h.ui.update::<TextInput, _>(rinput, |t| t.set_text("X"));
+    h.key("ctrl+alt+enter");
+    assert_eq!(h.active_text(), "X bar X\nX X\n");
+    assert_eq!(h.find_count(), "No results");
+    let v = h.shell.active_view().unwrap();
+    h.ui.focus_later(Some(v));
+    h.pump();
+    h.key("ctrl+z");
+    assert_eq!(h.active_text(), "foo bar foo\nFoo foo\n");
+    // Replace one replaces the selected match and moves on.
+    h.ui.update::<EditorView, _>(v, |v| {
+        v.editor_mut()
+            .set_selections(Selections::single(Selection::new(0, 3)))
+    });
+    h.run("editor.action.replaceOne");
+    assert_eq!(h.active_text(), "X bar foo\nFoo foo\n");
+    assert_eq!(h.active_editor().editor().primary().range(), 6..9);
+    // Escape (editor focused) closes the bar and clears highlights.
+    h.ui.focus_later(Some(v));
+    h.pump();
+    h.key("escape");
+    assert!(!h.shell.find_visible(g));
+    assert!(h.active_editor().find_matches().is_empty());
+}
+
+#[test]
+fn ctrl_d_adds_the_next_occurrence() {
+    let mut h = H::new("ctrld");
+    std::fs::write(h.dir.join("project/d.txt"), "ab x ab ab\n").unwrap();
+    h.open("d.txt");
+    h.key("ctrl+d");
+    h.key("ctrl+d");
+    h.key("ctrl+d");
+    assert_eq!(h.active_editor().editor().selections().len(), 3);
+    h.typ("Z");
+    assert_eq!(h.active_text(), "Z x Z Z\n");
+}
+
+#[test]
+fn quick_open_and_go_to_line() {
+    let mut h = H::new("quickopen");
+    std::fs::write(h.dir.join("project/.gitignore"), "ignored.rs\n").unwrap();
+    std::fs::write(h.dir.join("project/ignored.rs"), "").unwrap();
+    std::fs::write(h.dir.join("project/src/many.txt"), "1\n2\n3\n4\n").unwrap();
+    h.key("ctrl+p");
+    assert!(matches!(h.shell.palette, Some((PaletteMode::Files, _, _))));
+    let n = h.shell.quick.index.as_ref().map(|i| i.len());
+    assert_eq!(n, Some(5), "a.txt b.rs .gitignore src/lib.rs src/many.txt");
+    h.palette_text("lib");
+    let rows = &h.shell.palette.as_ref().unwrap().1;
+    assert_eq!(rows[0].label, "lib.rs");
+    assert_eq!(rows[0].detail, "src");
+    assert_eq!(rows[0].positions, [0, 1, 2]);
+    h.palette_text("ignored");
+    assert!(h.shell.palette.as_ref().unwrap().1.is_empty(), "gitignored");
+    h.palette_text("many:3");
+    h.key("enter");
+    assert_eq!(h.tabs(0), ["many.txt"]);
+    assert_eq!(h.active_editor().editor().caret_line_col(), (2, 0));
+    // Recently opened files come first for an empty query.
+    h.open("a.txt");
+    h.key("ctrl+p");
+    let rows = &h.shell.palette.as_ref().unwrap().1;
+    assert_eq!(rows[0].label, "many.txt");
+    h.key("escape");
+    // Ctrl+G: go to a line in the active editor.
+    h.open("src/many.txt");
+    h.key("ctrl+g");
+    h.palette_text(":2");
+    assert_eq!(h.shell.palette.as_ref().unwrap().1[0].label, "Go to line 2");
+    h.key("enter");
+    assert_eq!(h.active_editor().editor().caret_line_col(), (1, 0));
+}
+
+#[test]
+fn search_view_streams_results_and_replaces() {
+    let mut h = H::new("search");
+    std::fs::write(h.dir.join("project/src/lib.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+    h.open("b.rs");
+    // Make b.rs dirty so Replace All edits its buffer, not the file.
+    h.typ("// ");
+    h.key("ctrl+shift+f");
+    let ids = h.shell.search.ids.as_ref().unwrap();
+    let (input, replace, replace_all, tree) = (ids.input, ids.replace, ids.replace_all, ids.tree);
+    assert_eq!(h.ui.focused(), Some(input));
+    h.typ("fn");
+    assert!(h.shell.search.files.is_empty(), "debounced");
+    h.ui.fire_action_timers(Instant::now() + Duration::from_secs(1));
+    h.pump();
+    assert!(h.wait_for(|h| !h.shell.search.running));
+    let files: Vec<PathBuf> = h
+        .shell
+        .search
+        .files
+        .iter()
+        .map(|f| f.path.clone())
+        .collect();
+    assert_eq!(
+        files,
+        [h.dir.join("project/b.rs"), h.dir.join("project/src/lib.rs")],
+        "sorted by path; b.rs on disk still has `fn main`"
+    );
+    // Rows: file, its matches; activating a match opens it selected.
+    assert_eq!(h.ui.widget::<Tree>(tree).unwrap().len(), 5);
+    let k = h
+        .shell
+        .search
+        .rows
+        .iter()
+        .position(|&(f, m)| f == 1 && m == Some(1))
+        .unwrap();
+    h.shell.action(
+        &mut h.ui,
+        Action {
+            source: tree,
+            kind: ActionKind::Activated(k),
+        },
+    );
+    h.pump();
+    assert_eq!(h.tabs(0), ["b.rs", "lib.rs"]);
+    let sel = h.active_editor().editor().primary().range();
+    assert_eq!(sel, 10..12, "second line's `fn`");
+    // Replace All: open editors in their buffers, others on disk.
+    h.ui.update::<TextInput, _>(replace, |t| t.set_text("func"));
+    h.shell.action(
+        &mut h.ui,
+        Action {
+            source: replace_all,
+            kind: ActionKind::Clicked,
+        },
+    );
+    assert!(matches!(
+        h.shell.menu,
+        Some((_, _, MenuKind::ReplaceInFiles, _))
+    ));
+    h.shell.menu_chosen(&mut h.ui, 0);
+    assert!(h.wait_for(|h| h.status().starts_with("Replaced")));
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("project/b.rs")).unwrap(),
+        "fn main() {}\n",
+        "open (dirty) file edited in its editor only"
+    );
+    let b = h.shell.find_path(0, &h.dir.join("project/b.rs")).unwrap();
+    let view = h.shell.groups[0].docs[b].view;
+    let text =
+        h.ui.widget::<EditorView>(view)
+            .unwrap()
+            .editor()
+            .buffer()
+            .to_string();
+    assert_eq!(text, "// func main() {}\n");
+    // lib.rs is open too (not dirty): edited in its buffer.
+    assert_eq!(h.active_text(), "func a() {}\nfunc b() {}\n");
+}
+
+#[test]
+fn search_replaces_closed_files_on_disk() {
+    let mut h = H::new("searchdisk");
+    h.key("ctrl+shift+f");
+    let ids = h.shell.search.ids.as_ref().unwrap();
+    let (input, replace) = (ids.input, ids.replace);
+    h.ui.update::<TextInput, _>(input, |t| t.set_text("alpha"));
+    h.shell.run_search(&mut h.ui);
+    assert!(h.wait_for(|h| !h.shell.search.running));
+    assert_eq!(h.shell.search.files.len(), 1);
+    h.ui.update::<TextInput, _>(replace, |t| t.set_text("omega"));
+    h.shell.confirm_replace_in_files(&mut h.ui);
+    h.shell.menu_chosen(&mut h.ui, 0);
+    assert!(h.wait_for(|h| h.status().starts_with("Replaced")));
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("project/a.txt")).unwrap(),
+        "omega\n"
+    );
+}
+
+#[test]
+fn explorer_dims_ignored_and_does_file_operations() {
+    let dir = tmp("fileops");
+    std::fs::write(dir.join("project/.gitignore"), "*.txt\n").unwrap();
+    let mut h = H::with(dir.clone(), config(&dir));
+    let row = |h: &H, name: &str| {
+        h.shell
+            .explorer
+            .rows()
+            .iter()
+            .find(|r| r.name == name)
+            .cloned()
+    };
+    assert!(row(&h, "a.txt").unwrap().ignored);
+    assert!(!row(&h, "b.rs").unwrap().ignored);
+    // New file (with a folder on the way) through the palette.
+    h.run("explorer.newFile");
+    assert!(matches!(
+        h.shell.palette,
+        Some((PaletteMode::NewFile(_), _, _))
+    ));
+    h.palette_text("new/x.rs");
+    h.key("enter");
+    let x = dir.join("project/new/x.rs");
+    assert!(x.is_file());
+    assert_eq!(h.tabs(0), ["x.rs"]);
+    assert!(
+        h.wait_for(|h| h.shell.explorer.index_of(&x).is_some()),
+        "revealed"
+    );
+    // Rename the selected (new) file; its editor follows.
+    let tree = h.shell.ids.tree.unwrap();
+    let i = h.shell.explorer.index_of(&x).unwrap();
+    h.ui.update::<Tree, _>(tree, |t| {
+        t.select(i);
+    });
+    h.run("renameFile");
+    h.palette_text("y.rs");
+    h.key("enter");
+    let y = dir.join("project/new/y.rs");
+    assert!(y.is_file() && !x.exists());
+    assert_eq!(h.tabs(0), ["y.rs"]);
+    assert_eq!(h.shell.groups[0].docs[0].path.as_deref(), Some(y.as_path()));
+    // Delete permanently, after the prompt.
+    assert!(h.wait_for(|h| h.shell.explorer.index_of(&y).is_some()));
+    let i = h.shell.explorer.index_of(&y).unwrap();
+    h.ui.update::<Tree, _>(tree, |t| {
+        t.select(i);
+    });
+    h.run("deleteFile");
+    assert!(matches!(
+        h.shell.menu,
+        Some((
+            _,
+            _,
+            MenuKind::Delete {
+                permanent: true,
+                ..
+            },
+            _
+        ))
+    ));
+    h.shell.menu_chosen(&mut h.ui, 0);
+    h.pump();
+    assert!(!y.exists());
+    assert!(h.wait_for(|h| h.shell.explorer.index_of(&y).is_none()));
+}
+
+#[test]
+fn watcher_updates_the_tree_and_reloads_clean_files() {
+    let mut h = H::new("watch");
+    h.open("a.txt");
+    std::fs::write(h.dir.join("project/new.txt"), "x").unwrap();
+    let p = h.dir.join("project/new.txt");
+    assert!(h.wait_for(|h| h.shell.explorer.index_of(&p).is_some()));
+    // A clean editor follows the file; selections are kept.
+    std::fs::write(h.dir.join("project/a.txt"), "beta\ngamma\n").unwrap();
+    assert!(h.wait_for(|h| h.active_text() == "beta\ngamma\n"));
+    assert!(!h.active_editor().editor().is_modified());
+    // Deleted files disappear from the tree.
+    std::fs::remove_file(&p).unwrap();
+    assert!(h.wait_for(|h| h.shell.explorer.index_of(&p).is_none()));
+}
+
+#[test]
+fn commands_with_vs_code_arguments() {
+    let dir = tmp("cmdargs");
+    let mut cfg = config(&dir);
+    cfg.file = Some(dir.join("project/b.rs"));
+    cfg.commands = vec![
+        r#"workbench.action.findInFiles {"query":"MAIN","isCaseSensitive":false,"filesToInclude":"*.rs"}"#.into(),
+        r#"editor.actions.findWithArgs {"searchString":"m.in","isRegex":true}"#.into(),
+    ];
+    let mut h = H::with(dir.clone(), cfg);
+    assert!(h.wait_for(|h| !h.shell.search.running && !h.shell.search.files.is_empty()));
+    assert_eq!(h.shell.search.files.len(), 1);
+    assert!(h.wait_for(|h| h.active_editor().find_matches().len() == 1));
+    assert!(h.shell.find.query.regex);
 }

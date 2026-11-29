@@ -22,6 +22,13 @@ for every number.
 | Open + scroll 100 MB file | no freeze | Load 173 ms off the UI thread; window shown first. Worst-case page-jump scroll p99 7.8 ms/frame | Met for the spike |
 | Lazy extension host | starts only on activation | Verified: no process until the first command; 28–30 ms to ready | Met |
 
+M6 update: file watching, `.gitignore` handling, Quick Open, find and
+search keep startup at 84 ms p50 with a folder (**met**), idle at 0 CPU
+ticks and RSS 127 MiB (**met**). Keystroke → GPU done p99 2.6 ms
+(baseline), 3.4 ms with the find bar open (no matches) and 6.0 ms with
+10,000 matches in a 10k-line file (**met** for our share). See "M6: the
+workspace".
+
 M5 update: the full workbench (activity bar, explorer, editor groups,
 panel, status bar, keybinding engine) costs ~10 ms of startup: 89–95 ms
 p50 (M4: 80 ms), still **met**. Keystroke → GPU done p99 2.7–3.0 ms
@@ -38,6 +45,104 @@ Linux default (decision D5)**, cold start to first presented frame 81 ms
 p50 (**met**; Vulkan, now only a fallback, 198 ms); idle RSS 127–129 MiB
 (met), idle CPU 0 ticks in 10 s. Details in "M3: the `patina` binary opens
 a window".
+
+## M6: the workspace (2026-11-29)
+
+Machine A, uncommitted working tree on `090205d`, release build, GL,
+Fifo, `PATINA_HOME` in a scratch directory. Criterion numbers are the
+median estimate (`cargo bench`, `--warm-up-time 1 --measurement-time
+3–4`). Test files as in M5 (generated Rust-like lines of ~50 bytes).
+
+### Startup and idle
+
+| Command (`scripts/bench-startup.sh -n 20`) | First run | Warm p50 / p90 / max |
+|---|---|---|
+| `-- target/release/patina --startup-report $PWD` (this repository: explorer, watcher) | 78.8 ms | **84.0 / 92.7 / 99.1 ms** |
+| empty window | 84.2 ms | **84.0 / 91.7 / 93.0 ms** |
+
+**Budget (< 150 ms): met**; no slower than M5 (89–95 ms; this run's
+machine state was a little faster). The watcher starts in `setup` and
+watches the root only (non-recursive inotify watches on shown folders,
+see `patina_workspace::watch`); folder listings are read off the UI
+thread as before.
+
+Idle, `patina <this repository>`, 3 s to 13 s after start, no input:
+**0 CPU ticks**, RSS 127 MiB (130,108 kB), anonymous 29 MiB, PSS 59 MiB,
+16 threads. **Budget (< 150 MB): met.** The watcher's debounce thread
+blocks in `recv_timeout(1 h)` while nothing changes; inotify blocks in
+the kernel.
+
+### Keystroke → GPU done with the find bar open (10k lines, 1000 keys)
+
+`patina --bench-type 1000 [--command 'editor.actions.findWithArgs
+{"searchString":"…"}'] 10k.rs`. Every edit recomputes the matches of the
+whole file (no debounce, so highlights never lag behind the text).
+
+| Find bar | p50 / p99 / max |
+|---|---|
+| closed (baseline, this run) | 1.39 / 2.49 / 11.1 ms; 1.47 / 2.61 / 11.5 ms |
+| `needle` (no match) | 1.68 / 3.37 / 10.0 ms |
+| `compute` (10,000 matches, one per line) | 3.64 / 5.97 / 13.5 ms |
+
+**Budget (< 8 ms p99): met for our share**, also in the pathological
+10,000-match case. Before two fixes the no-match case was 2.54 / 4.97 ms:
+`Ui::update` restyled the editor on every highlight change (now
+`Ui::update_paint`), and the count label was re-set (and re-laid out) on
+every keystroke even when unchanged. If this ever matters, VS Code's
+approach is to debounce match updates by 100 ms and map highlights
+through edits.
+
+### In-buffer find (`cargo bench -p patina-text --bench find`)
+
+| Buffer | `find_all` no match | `find_all` 19,999+ (capped) | regex `input\[9\d\]` | `find_next` nearby |
+|---|---|---|---|---|
+| 10k lines (500 KB) | 53 µs | 1.43 ms | 0.50 ms | 128 µs |
+| 2M lines (100 MB) | 21.1 ms | 2.93 ms | 15.4 ms | 130 µs |
+
+Lines are searched in ~64 KB blocks of whole lines (one regex run per
+block); a block where a match spans a line break is searched again line
+by line, so VS Code's per-line semantics hold (property-tested against a
+line-by-line reference with 16-byte blocks). The first version ran the
+regex per line: 0.99 ms (10k) and 198 ms (100 MB) for no match. In files
+over 16 M chars typing in the find field does not search; Enter does
+(~21 ms).
+
+### Quick Open (`cargo bench -p patina-workspace --bench workspace`)
+
+100,000 synthetic paths, 3–6 folders deep (`synthetic()` in the bench),
+best 200 shown:
+
+| Query | Time |
+|---|---|
+| `e` (nearly all match) | 7.2 ms |
+| `edr` | 15.0 ms |
+| `editor` | 11.8 ms |
+| `srcwidgetsview` | 1.3 ms |
+| `zzzq` (prefilter rejects all) | 0.17 ms |
+| typing `editorview` one char at a time (10 searches, narrowing) | 69.9 ms total, ~7 ms per keystroke |
+
+First version (the palette's matcher per path): 32 / 44 / 31 ms and
+231 ms for the typing sequence. Changes: a 64-bit char-bag prefilter, a
+byte-level scorer for ASCII paths with precomputed lowercase bytes and
+bonuses and a banded two-row DP (same scores as the palette matcher,
+unit-tested), sort keys computed once, narrowing on extended queries,
+match positions only for the shown rows. Still synchronous on the UI
+thread: fine for repositories up to ~100k files; a worker thread is the
+next step if needed.
+
+### Walking and searching a real tree
+
+`PATINA_BENCH_TREE=~/.cargo/registry/src` (835 crates, 40,327 files,
+warm page cache):
+
+| Operation | Time |
+|---|---|
+| `list_files` (Quick Open index; `.gitignore` + excludes) | 27.4 ms |
+| workspace search `fn main` (literal, all files) | 92.2 ms |
+
+Both run on worker threads; search results stream to the view every
+50 ms. Search-on-type waits 300 ms after the last keystroke (VS Code's
+`search.searchOnTypeDebouncePeriod`).
 
 ## M5: the workbench shell (2026-11-29)
 

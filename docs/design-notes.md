@@ -67,6 +67,21 @@ Other tokens:
   find things; the icons are Lucide's `files`, `search`, `git-branch`,
   `blocks` and `settings`, not codicons.
 
+- Find bar (M6): docked as a full-width row at the top of the editor
+  group, under the tabs, pushing the text down (VS Code floats a box over
+  the top-right of the editor; ours is closer to Zed/Sublime). Toggles
+  are compact text buttons `Aa`, `ab`, `.*` with an accent border when
+  on; arrows are the text glyphs ↑ ↓ until Lucide `arrow-up`/
+  `arrow-down`, `case-sensitive`, `whole-word`, `regex`, `replace`,
+  `replace-all` are bundled (not added: needs a download of
+  `lucide-static`; follow-up). Matches are amber (`find_match`,
+  `find_match_current`), apart from the verdigris selection; both meet
+  AA with the text on top.
+- Search view (M6): inputs stacked in the side bar (search + toggles,
+  replace + Replace All, include, exclude), a one-line summary, then the
+  results tree (file name, dimmed folder and count; matching lines with
+  amber marks). Explorer: git-ignored entries use `text_muted`.
+
 ## Icons
 
 - **Lucide** (ISC; some icons derived from Feather, MIT), decision D1.

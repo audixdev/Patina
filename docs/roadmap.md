@@ -220,16 +220,48 @@ startup) come first.
   live updates in the explorer (M6); detecting indentation from the file
   (`editor.detectIndentation`)
 
-#### M6: Workspace (`patina-workspace`)
-- [ ] Open folder, file tree (virtualised) honouring `.gitignore`
-      (`ignore`), live updates (`notify`, CC0), file operations
-- [ ] Fuzzy file open (Ctrl+P). M5's own matcher (D2) is O(query ×
-      path) per candidate: add a prefilter or a faster matcher for 100k
-      paths
-- [ ] In-buffer find/replace: regex, case/word toggles, select all matches
-      into carets
-- [ ] Workspace search (`ignore` + `grep-searcher`/`grep-regex` or `regex`
-      directly), streaming results in a panel, replace in files
+#### M6: Workspace (`patina-workspace`) ✅ (manual checks pending)
+- [x] Explorer honours `.gitignore`/`.ignore`/global excludes (`ignore`,
+      MIT/Unlicense): ignored entries dimmed, or hidden with
+      `explorer.excludeGitIgnore`; `files.exclude` names never listed. Live
+      updates (`notify` 9, CC0): non-recursive watches on the root,
+      expanded folders and folders of open files, 75 ms debounce; clean
+      open files reload when changed on disk. File operations: New File
+      (`a/b.rs` creates folders), New Folder, Rename (open editors follow),
+      Delete to the freedesktop trash (home trash only) or permanently,
+      Copy (Relative) Path, Reveal Active File; context menu on rows
+      (right click, Shift+F10)
+- [x] Quick Open (Ctrl+P / Ctrl+E) over a fresh walk of the folder
+      (`files.exclude`, `search.exclude`, `search.useIgnoreFiles`), recent
+      files first for an empty query, `name:line:col`; Go to Line (Ctrl+G,
+      `:line`). Matcher: char-bag prefilter + banded ASCII scorer +
+      narrowing; 100k paths 7–15 ms per query (`docs/perf.md` "M6")
+- [x] In-buffer find/replace (`patina_text::find`): find bar per editor
+      group (Ctrl+F, Ctrl+H, F3/Shift+F3, Enter/Shift+Enter, Alt+C/W/R,
+      Alt+Enter select all matches, Ctrl+Shift+1 / Ctrl+Alt+Enter replace,
+      `$1` in regex replacements), match highlights and count (capped at
+      19,999 like VS Code), seeded from the selection or word.
+      Ctrl+D / Ctrl+K Ctrl+D / Ctrl+Shift+L (occurrences into carets).
+      `editor.actions.findWithArgs` with VS Code's arguments
+- [x] Workspace search (Ctrl+Shift+F, side bar): ripgrep's libraries
+      (`grep-searcher`/`grep-regex`, MIT/Unlicense) over the parallel
+      walker, cancellable, results streamed every 50 ms sorted by path,
+      include/exclude globs, case/word/regex, 20,000 result cap, 300 ms
+      search-on-type debounce; Replace All (asks first; open files are
+      edited in their buffers, others on disk keeping their encoding).
+      `workbench.action.findInFiles` with VS Code's arguments
+- Toolkit additions on the way: `Button` toggle/short/compact,
+  `TreeModel::{muted, highlights, detail}`, `ActionKind::ContextMenu`,
+  app timers (`Ui::request_action_timer`, `ActionKind::Timer`),
+  `Ui::update_paint`, `TextInput::select_all`; theme tokens `find_match`,
+  `find_match_current`; `patina --command ID [JSON]`
+- Left for later: search results in the editor area / a search editor;
+  multi-root workspaces; drag and drop and copy/paste of files in the
+  explorer; undo of file operations; the per-volume trash
+  (`$topdir/.Trash-$uid`) and macOS/Windows trash; preserve case in
+  replace; find in selection; incremental match updates (map highlights
+  through edits instead of re-searching); Quick Open on a worker thread
+  for huge repositories; icons for the find bar toggles (text for now)
 
 #### M7: Syntax and themes (`patina-syntax`, `patina-theme`)
 - [ ] **ADR 0004: highlighting.** Tree-sitter (MIT) as the core

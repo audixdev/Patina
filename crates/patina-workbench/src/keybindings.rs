@@ -212,7 +212,82 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("ctrl+b", "workbench.action.toggleSidebarVisibility", ""),
     ("ctrl+j", "workbench.action.togglePanel", ""),
     ("ctrl+shift+e", "workbench.view.explorer", ""),
-    ("ctrl+shift+f", "workbench.view.search", ""),
+    ("ctrl+shift+f", "workbench.action.findInFiles", ""),
+    ("ctrl+shift+h", "workbench.action.replaceInFiles", ""),
+    ("ctrl+p", "workbench.action.quickOpen", ""),
+    ("ctrl+e", "workbench.action.quickOpen", ""),
+    ("ctrl+g", "workbench.action.gotoLine", ""),
+    // --- find widget (VS Code's `editorFocus` includes the find widget)
+    ("ctrl+f", "actions.find", "editorFocus || editorIsOpen"),
+    (
+        "ctrl+h",
+        "editor.action.startFindReplaceAction",
+        "editorFocus || editorIsOpen",
+    ),
+    ("f3", "editor.action.nextMatchFindAction", "editorFocus"),
+    (
+        "shift+f3",
+        "editor.action.previousMatchFindAction",
+        "editorFocus",
+    ),
+    (
+        "enter",
+        "editor.action.nextMatchFindAction",
+        "findInputFocussed",
+    ),
+    (
+        "shift+enter",
+        "editor.action.previousMatchFindAction",
+        "findInputFocussed",
+    ),
+    (
+        "alt+enter",
+        "editor.action.selectAllMatches",
+        "editorFocus && findWidgetVisible",
+    ),
+    ("alt+c", "toggleFindCaseSensitive", "editorFocus"),
+    ("alt+w", "toggleFindWholeWord", "editorFocus"),
+    ("alt+r", "toggleFindRegex", "editorFocus"),
+    ("enter", "editor.action.replaceOne", "replaceInputFocussed"),
+    (
+        "ctrl+shift+1",
+        "editor.action.replaceOne",
+        "editorFocus && findWidgetVisible",
+    ),
+    (
+        "ctrl+alt+enter",
+        "editor.action.replaceAll",
+        "editorFocus && findWidgetVisible",
+    ),
+    (
+        "ctrl+d",
+        "editor.action.addSelectionToNextFindMatch",
+        "editorFocus",
+    ),
+    (
+        "ctrl+k ctrl+d",
+        "editor.action.moveSelectionToNextFindMatch",
+        "editorFocus",
+    ),
+    (
+        "ctrl+shift+l",
+        "editor.action.selectHighlights",
+        "editorFocus",
+    ),
+    // --- explorer
+    ("f2", "renameFile", "filesExplorerFocus && !inputFocus"),
+    (
+        "delete",
+        "moveFileToTrash",
+        "filesExplorerFocus && !inputFocus",
+    ),
+    (
+        "shift+delete",
+        "deleteFile",
+        "filesExplorerFocus && !inputFocus",
+    ),
+    ("ctrl+k ctrl+alt+c", "copyRelativeFilePath", "!editorFocus"),
+    ("ctrl+alt+c", "copyFilePath", "!editorFocus"),
     ("ctrl+shift+g", "workbench.view.scm", ""),
     ("ctrl+shift+x", "workbench.view.extensions", ""),
     ("ctrl+shift+m", "workbench.actions.view.problems", ""),
@@ -312,6 +387,12 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
         "escape",
         "removeSecondaryCursors",
         "editorTextFocus && (editorHasMultipleSelections || editorHasSelection)",
+    ),
+    // After removeSecondaryCursors, so it wins (VS Code: contribution weight).
+    (
+        "escape",
+        "closeFindWidget",
+        "editorFocus && findWidgetVisible",
     ),
     // --- editor: editing
     ("ctrl+z", "undo", ED_RW),

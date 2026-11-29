@@ -21,6 +21,8 @@ pub enum Kind {
     },
     Str,
     Enum(&'static [&'static str]),
+    /// An object of glob → bool (`files.exclude`).
+    GlobMap,
 }
 
 #[derive(Clone, Debug)]
@@ -39,6 +41,7 @@ impl Schema {
                 .as_f64()
                 .is_some_and(|f| f.fract() == 0.0 && f >= *min as f64 && f <= *max as f64),
             (Kind::Str, Value::String(_)) => true,
+            (Kind::GlobMap, Value::Object(m)) => m.values().all(Value::is_boolean),
             // Accept any string for enums whose values VS Code extends
             // (themes): only `workbench.colorTheme` is open-ended.
             (Kind::Enum(vals), Value::String(s)) => {
@@ -114,6 +117,47 @@ pub fn core_schema() -> Vec<Schema> {
             description: "Linux: offer the selection as the primary selection; paste it with a middle click.",
         },
         Schema {
+            key: "files.exclude",
+            kind: Kind::GlobMap,
+            default: json!({
+                "**/.git": true,
+                "**/.svn": true,
+                "**/.hg": true,
+                "**/CVS": true,
+                "**/.DS_Store": true,
+                "**/Thumbs.db": true
+            }),
+            description: "Glob patterns of files and folders to hide everywhere (explorer, Quick Open, search).",
+        },
+        Schema {
+            key: "search.exclude",
+            kind: Kind::GlobMap,
+            default: json!({
+                "**/node_modules": true,
+                "**/bower_components": true,
+                "**/*.code-search": true
+            }),
+            description: "Glob patterns to leave out of search and Quick Open (on top of `files.exclude`).",
+        },
+        Schema {
+            key: "search.useIgnoreFiles",
+            kind: Kind::Bool,
+            default: json!(true),
+            description: "Honour `.gitignore`, `.ignore` and the global git excludes in search and Quick Open.",
+        },
+        Schema {
+            key: "explorer.excludeGitIgnore",
+            kind: Kind::Bool,
+            default: json!(false),
+            description: "Hide files matched by `.gitignore` in the explorer (otherwise they are shown dimmed).",
+        },
+        Schema {
+            key: "editor.find.seedSearchStringFromSelection",
+            kind: Kind::Enum(&["never", "always", "selection"]),
+            default: json!("always"),
+            description: "Fill the find field from the selection (or the word at the caret with `always`).",
+        },
+        Schema {
             key: "files.eol",
             kind: Kind::Enum(&["\n", "\r\n", "auto"]),
             default: json!("auto"),
@@ -175,6 +219,18 @@ pub fn workspace_settings_path(folder: &Path) -> PathBuf {
 }
 
 impl Settings {
+    /// The enabled globs of a glob → bool setting (`files.exclude`).
+    pub fn globs(&self, key: &str) -> Vec<String> {
+        match self.get(key) {
+            Some(Value::Object(m)) => m
+                .iter()
+                .filter(|(_, v)| v.as_bool() == Some(true))
+                .map(|(k, _)| k.clone())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             schema: core_schema(),

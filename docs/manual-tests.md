@@ -78,6 +78,27 @@ restore, quit prompt). These rows need a real window and pointer.
 | Settings: change `workbench.colorTheme`, `editor.tabSize`, `editor.fontSize` in settings.json and save; they apply at once | not run |
 | Layout restore: restart in the same folder restores groups, open files, side bar and panel | not run |
 
+## Workspace (M6)
+
+Run on this repository (`patina .`) with `PATINA_HOME` set to a scratch
+directory. The automated tests cover the logic headlessly; these rows
+check the real window, the real file system and the real trash.
+
+| Case | Result |
+|---|---|
+| Explorer: `target/` and other git-ignored entries are dimmed; `"explorer.excludeGitIgnore": true` hides them | not run |
+| Create, rename and delete a file in a terminal: the explorer follows within ~0.1 s (root and expanded folders) | not run |
+| Edit an open, unsaved-free file in another program: the editor reloads it and keeps the caret; with unsaved changes it does not | not run |
+| Right-click a row (and Shift+F10): New File, New Folder, Copy Path, Copy Relative Path, Rename, Delete, Delete Permanently | not run |
+| Delete (Del key) moves to the trash: the file shows in the desktop's trash and can be restored from there | not run |
+| Ctrl+P: type parts of a path, highlights in the name, `:12` suffix opens at the line; Ctrl+G `:40` jumps | not run |
+| Ctrl+F: seeded from the word at the caret, count "k of n", Enter/Shift+Enter/F3 cycle, Alt+C/W/R toggle, Escape closes | not run |
+| Ctrl+H: Replace (Enter in the replace field) and Replace All, Ctrl+Z undoes Replace All in one step | not run |
+| Ctrl+D adds the next occurrence; Ctrl+Shift+L selects all; typing edits all of them | not run |
+| Ctrl+Shift+F: results stream in while typing (after 300 ms), file rows collapse, clicking a line opens it with the match selected | not run |
+| Search include/exclude globs (`*.rs`, `crates/**`), toggles; Replace All asks, edits open files in their editors and others on disk | not run |
+| Large file (100 MB): typing in the find field does not freeze; Enter searches (~20 ms) | not run |
+
 ## Screen reader (M10)
 
 Orca on GNOME and KDE: the editor reads as a multi-line text field; arrow

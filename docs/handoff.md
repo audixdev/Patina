@@ -1,6 +1,118 @@
 # Handoff: project state for the next session
 
-## Latest session summary (2026-11-29, M5: workbench shell)
+## Latest session summary (2026-11-29, M6: workspace)
+
+**M6 is implemented; the manual checks are not run.** All uncommitted, on
+top of `090205d` (M5 is committed). fmt, clippy `-D warnings`,
+`cargo test --workspace` (238 tests, `PROPTEST_CASES=4096`) and
+`cargo deny check` pass. The real window was checked by screenshots
+(find bar, match highlights, Search view, dimmed `target/`), not by hand.
+
+### Done
+- **`patina-workspace`** (was empty): `ignores` (`.gitignore`/`.ignore`/
+  global excludes per listing, VS Code's default excludes), `files`
+  (parallel walk with globs), `fuzzy` (moved here from the workbench, now
+  with a reusable `Scorer`), `quick_open` (100k-path matcher: char-bag
+  prefilter, banded ASCII scorer, narrowing), `search` (ripgrep's
+  `grep-searcher`/`grep-regex`, streaming, cancel, result cap; replace in
+  files keeping encodings), `watch` (`notify`, non-recursive, debounced),
+  `fileops` (create, rename, freedesktop trash, delete). Benchmark in
+  `benches/workspace.rs`.
+- **`patina-text::find`**: literal/regex, case, whole word, all matches
+  (capped at 19,999), next/previous with wrap, `$1` replacements; searched
+  in 64 KB blocks with a per-line fallback (property-tested). `Editor`:
+  `add_next_occurrence` (Ctrl+D), `move_to_next_occurrence`,
+  `select_all_occurrences`, `select_ranges`, `edit`.
+- **Workbench** (`crates/patina-workbench/src/shell/`):
+  - `find_bar.rs`: find/replace bar docked per editor group, VS Code keys
+    and command IDs, highlights + "k of n", `editor.actions.findWithArgs`.
+  - `quick_open.rs`: Ctrl+P / Ctrl+E (fresh walk per open, recent files,
+    `file:line:col`), Ctrl+G go to line.
+  - `search_view.rs`: Search side bar view (Ctrl+Shift+F / Ctrl+Shift+H),
+    include/exclude, toggles, streamed results tree, Replace All with a
+    prompt; `workbench.action.findInFiles` with VS Code's arguments.
+  - `files.rs`: explorer context menu, New File/Folder, Rename (open
+    editors follow), Delete (trash or permanent, with prompts), Copy
+    (Relative) Path, Reveal Active File, Refresh; the watcher (tree
+    updates, reloading clean open files, skipping our own saves by mtime).
+  - Settings: `files.exclude`, `search.exclude`, `search.useIgnoreFiles`,
+    `explorer.excludeGitIgnore`, `editor.find.seedSearchStringFromSelection`.
+- **Toolkit**: `Button` toggle/short/compact, `TreeModel::{muted,
+  highlights, detail}`, `ActionKind::{ContextMenu, Timer}`,
+  `Ui::request_action_timer`, `Ui::update_paint`, `TextInput::select_all`;
+  editor find highlights (`EditorView::set_find_matches`); theme tokens
+  `find_match` / `find_match_current` (AA-tested).
+- `patina --command 'ID [JSON]'` (runs commands after startup; used for
+  screenshots and the find-bar keystroke bench).
+- Docs: `docs/perf.md` "M6", roadmap M6, manual-test rows "Workspace
+  (M6)", design notes (find bar, search view), CLAUDE.md (pitfalls,
+  bench commands).
+
+### Measurements (machine A, `docs/perf.md` "M6")
+- Startup with a folder (watcher on) 84 ms p50: met. Idle 0 CPU ticks,
+  RSS 127 MiB: met.
+- Keystroke → GPU done p99: 2.5–2.6 ms baseline, 3.4 ms with the find bar
+  open, 6.0 ms with 10,000 matches in a 10k-line file: met for our share.
+- Find in 100 MB: 21 ms without a match (was 198 ms per line).
+- Quick Open over 100k paths: 7–15 ms per query (was 31–44 ms).
+- 40k-file tree: walk 27 ms, search `fn main` 92 ms (worker threads).
+
+### Assumptions made (proposed defaults taken)
+- Watching is non-recursive (root, expanded folders, folders of open
+  files); Quick Open walks the folder on every Ctrl+P instead of keeping a
+  recursive watch. Clean open files reload silently on external changes;
+  modified ones are left alone (no conflict prompt yet).
+- Explorer shows git-ignored entries dimmed (VS Code's default), not
+  hidden; `.gitignore` applies even outside a git repository
+  (`require_git(false)`).
+- Find bar: one per editor group, docked under the tabs (not floating);
+  query and toggles shared by all groups; text toggles `Aa`/`ab`/`.*` and
+  ↑/↓ instead of icons (Lucide icons need a download; follow-up). Ctrl+F
+  on a caret selects the word under it (so Enter goes to the next one).
+- Match highlights update on every edit (no debounce); within budget.
+- Delete uses the freedesktop home trash; across file systems (and on
+  macOS/Windows) it offers permanent deletion instead. `DeletionDate` is
+  written in UTC (no time zone crate).
+- Search Replace All edits open files in their buffers (unsaved, undoable)
+  and other files on disk; non-UTF-8-lossy files are skipped with an error.
+- Search-on-type debounce 300 ms (VS Code's default); Enter searches at
+  once.
+- `--command` is a permanent, documented CLI flag (not a test-only hook).
+
+### Questions for you
+1. Icons: OK to add Lucide `arrow-up`, `arrow-down`, `case-sensitive`,
+   `whole-word`, `regex`, `replace`, `replace-all` (ISC, from
+   `lucide-static`) for the find bar and search view?
+2. External changes to a file with unsaved edits: VS Code shows a
+   conflict on save. Want that now (M6 follow-up) or with M10?
+3. Quick Open runs on the UI thread (7–15 ms at 100k files). Move it to a
+   worker now, or wait for a real repository where it matters?
+4. Still open from M4/M5: manual rows (IME, clipboard, workbench, and now
+   workspace), shared documents across groups, `.vscode/` vs `.patina/`.
+
+### Suggested commit split
+1. `patina-text: find and replace, next-occurrence selection`:
+   `crates/patina-text/` (`src/find.rs`, `benches/find.rs`, `editor.rs`,
+   `lib.rs`, `tests.rs`, `Cargo.toml`).
+2. `patina-workspace: ignore rules, walking, Quick Open matcher, search,
+   watching, file operations`: `crates/patina-workspace/`, the
+   `crates/patina-workbench/src/fuzzy.rs` deletion, `Cargo.toml`,
+   `Cargo.lock`.
+3. `patina-theme, patina-ui, patina-editor: find highlights, toggle
+   buttons, tree marks, context menus, app timers`:
+   `crates/patina-theme/`, `crates/patina-ui/`, `crates/patina-editor/`.
+4. `Workspace in the workbench: find bar, Quick Open, search view,
+   explorer file operations (M6)`: `crates/patina-workbench/`,
+   `crates/patina-app/`, `CLAUDE.md`, `docs/`.
+
+(Commit 4 depends on 1–3; commit 2 depends on 1 for `patina_text::find`.)
+
+Next: the manual rows in `docs/manual-tests.md` (M4–M6), then M7 (write
+ADR 0004 on highlighting first).
+
+---
+
+## Previous session summary (2026-11-29, M5: workbench shell)
 
 **M5 is implemented; the manual checks are not run.** All uncommitted
 (on top of `818aea0`). fmt, clippy `-D warnings`, `cargo test --workspace`
@@ -196,12 +308,12 @@ Updated 2026-11-28, after milestone M3. Read this first, then `CLAUDE.md`
 (the rules), then `docs/roadmap.md` (the detailed task list). Update this
 file when it goes stale.
 
-## Where we are: M1–M5 are done (M4/M5 manual checks pending), the work left in Phase 1 is M6–M10
+## Where we are: M1–M6 are done (M4–M6 manual checks pending), the work left in Phase 1 is M7–M10
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0: spikes | UI spike, extension host spike, ADRs 0001/0002 | ✅ Done |
-| 1: usable editor | A native editor good enough to develop Patina in for a day | **M1–M5 done. Next: M6. Remaining: M6–M10** |
+| 1: usable editor | A native editor good enough to develop Patina in for a day | **M1–M6 done. Next: M7. Remaining: M7–M10** |
 | 2: extension compatibility | `vscode.*` API, Open VSX installs, top-30 extensions, webviews, TextMate grammars | Not started |
 | 3: breadth | DAP UI, git UI, tasks, remote dev, settings UI | Not started |
 

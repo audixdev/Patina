@@ -25,6 +25,9 @@ Development:
       --bench-scroll <N>    Jump 1.37 pages per frame N times, print frame
                             timings and exit
       --wrap                Turn on soft wrap (overrides editor.wordWrap)
+      --command <CMD>       Run a command after startup (repeatable), e.g.
+                            `actions.find` or, with JSON arguments,
+                            'workbench.action.findInFiles {\"query\":\"fn\"}'
 
 Environment:
   PATINA_HOME   Keep config, data, cache and logs under this one directory
@@ -42,6 +45,8 @@ pub struct Args {
     pub startup_report: bool,
     pub bench: Option<(Bench, usize)>,
     pub wrap: bool,
+    /// `--command`: command IDs with optional JSON arguments.
+    pub commands: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +95,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, CliErro
             }
             "--startup-report" => out.startup_report = true,
             "--wrap" => out.wrap = true,
+            "--command" => {
+                let v = it
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or_else(|| CliError("--command needs a command ID".into()))?;
+                out.commands.push(v);
+            }
             "--bench-type" | "--bench-scroll" => {
                 let n = it
                     .next()
@@ -179,6 +192,11 @@ mod tests {
     fn errors() {
         assert!(p(&["--nope"]).is_err());
         assert!(p(&["--log-level"]).is_err());
+        assert!(p(&["--command"]).is_err());
+        let Ok(Parsed::Run(a)) = p(&["--command", "actions.find", "--command", "x {}"]) else {
+            panic!()
+        };
+        assert_eq!(a.commands, ["actions.find", "x {}"]);
         assert!(p(&["a", "b"]).is_err());
     }
 
