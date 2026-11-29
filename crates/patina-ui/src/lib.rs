@@ -35,7 +35,7 @@ pub use run::{App, FirstFrameReport, Proxy, RunOptions, read_backend_pref, run};
 pub use scene::Scene;
 pub use scroll::Scroller;
 pub use taffy;
-pub use text::{FontInit, MonoMeasure, TextMeasure, TextStyle};
+pub use text::{FontInit, MonoMeasure, TextMeasure, TextSpan, TextStyle};
 pub use ui::Ui;
 pub use widget::{
     A11yCx, Action, ActionKind, CursorIcon, EventCx, LayoutInfo, MeasureCx, PaintCx, Widget,

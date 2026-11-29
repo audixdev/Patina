@@ -53,6 +53,17 @@ impl Hash for TextStyle {
     }
 }
 
+/// A colored (and maybe bold or italic) run of a line: bytes
+/// `start..end`. Bytes outside every span use the text's own color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextSpan {
+    pub start: u32,
+    pub end: u32,
+    pub color: patina_theme::Color,
+    pub bold: bool,
+    pub italic: bool,
+}
+
 /// Measures single lines of text. Positions are byte offsets into `text`,
 /// x values are logical pixels from the start of the line.
 pub trait TextMeasure {
@@ -65,6 +76,9 @@ pub trait TextMeasure {
     /// in the scroll direction). Implementations may shape them off the UI
     /// thread. The default does nothing.
     fn prefetch(&mut self, _lines: &[String], _style: &TextStyle) {}
+    /// Like [`TextMeasure::prefetch`], for lines with colored spans (empty
+    /// spans: a plain line).
+    fn prefetch_rich(&mut self, _lines: &[(String, Vec<TextSpan>)], _style: &TextStyle) {}
 }
 
 /// Fixed-advance measurement: every grapheme is `0.6 × size` wide. Used by
@@ -159,12 +173,74 @@ struct Entry {
 }
 
 /// Read-only access to lines shaped this frame.
-pub(crate) struct ShapedLines<'a>(&'a HashMap<TextStyle, HashMap<String, Entry>>);
+pub(crate) struct ShapedLines<'a>(
+    &'a HashMap<TextStyle, HashMap<String, Entry>>,
+    &'a HashMap<RichKey, Entry>,
+);
 
 impl<'a> ShapedLines<'a> {
     pub(crate) fn get(&self, text: &str, style: &TextStyle) -> Option<&'a Buffer> {
         self.0.get(style)?.get(text).map(|e| &e.buffer)
     }
+
+    pub(crate) fn get_rich(&self, key: &RichKey) -> Option<&'a Buffer> {
+        self.1.get(key).map(|e| &e.buffer)
+    }
+}
+
+/// A line shaped with colored spans.
+pub(crate) type RichKey = (TextStyle, String, Vec<TextSpan>);
+
+/// The attributes of the base style (the font role and weight).
+fn base_attrs(style: &TextStyle) -> Attrs<'static> {
+    let family = match style.font {
+        FontRole::Ui => Family::SansSerif,
+        FontRole::Mono => Family::Monospace,
+    };
+    Attrs::new().family(family).weight(Weight(style.weight))
+}
+
+/// Shapes a line with per-span colors and styles. Same geometry as
+/// [`shape`] for regular spans (color does not affect shaping).
+fn shape_rich(
+    fonts: &mut FontSystem,
+    text: &str,
+    style: &TextStyle,
+    spans: &[TextSpan],
+) -> (Buffer, f32) {
+    let mut b = Buffer::new(fonts, Metrics::new(style.size, style.line_height));
+    b.set_wrap(Wrap::None);
+    b.set_size(None, Some(style.line_height));
+    let base = base_attrs(style);
+    let mut runs: Vec<(&str, Attrs)> = Vec::with_capacity(spans.len() * 2 + 1);
+    let mut at = 0usize;
+    for sp in spans {
+        let (s, e) = (sp.start as usize, (sp.end as usize).min(text.len()));
+        if s < at || s >= e || !text.is_char_boundary(s) || !text.is_char_boundary(e) {
+            continue;
+        }
+        if s > at {
+            runs.push((&text[at..s], base.clone()));
+        }
+        let mut a = base.clone().color(glyphon::Color::rgba(
+            sp.color.r, sp.color.g, sp.color.b, sp.color.a,
+        ));
+        if sp.bold {
+            a = a.weight(Weight(style.weight.saturating_add(300).min(900)));
+        }
+        if sp.italic {
+            a = a.style(glyphon::Style::Italic);
+        }
+        runs.push((&text[s..e], a));
+        at = e;
+    }
+    if at < text.len() {
+        runs.push((&text[at..], base.clone()));
+    }
+    b.set_rich_text(runs, &base, Shaping::Advanced, None);
+    b.shape_until_scroll(fonts, false);
+    let width = b.layout_runs().next().map(|r| r.line_w).unwrap_or(0.0);
+    (b, width)
 }
 
 /// Shapes one line the way the cache stores it.
@@ -172,39 +248,32 @@ fn shape(fonts: &mut FontSystem, text: &str, style: &TextStyle) -> (Buffer, f32)
     let mut b = Buffer::new(fonts, Metrics::new(style.size, style.line_height));
     b.set_wrap(Wrap::None);
     b.set_size(None, Some(style.line_height));
-    let family = match style.font {
-        FontRole::Ui => Family::SansSerif,
-        FontRole::Mono => Family::Monospace,
-    };
-    b.set_text(
-        text,
-        &Attrs::new().family(family).weight(Weight(style.weight)),
-        Shaping::Advanced,
-        None,
-    );
+    b.set_text(text, &base_attrs(style), Shaping::Advanced, None);
     b.shape_until_scroll(fonts, false);
     let width = b.layout_runs().next().map(|r| r.line_w).unwrap_or(0.0);
     (b, width)
 }
 
-type Shaped = (TextStyle, String, Buffer, f32);
+type Shaped = (TextStyle, String, Vec<TextSpan>, Buffer, f32);
+/// A prefetch request: lines and their colored spans, in one style.
+type PrefetchRequest = (TextStyle, Vec<(String, Vec<TextSpan>)>);
 
 /// Shapes lines ahead of need on a worker thread with its own
 /// [`FontSystem`] over a clone of the font database (so font ids match and
 /// the shaped buffers render with the UI thread's fonts). Only the newest
 /// request is worked on; older ones are dropped.
 struct Prefetcher {
-    tx: mpsc::Sender<(TextStyle, Vec<String>)>,
+    tx: mpsc::Sender<PrefetchRequest>,
     rx: mpsc::Receiver<Vec<Shaped>>,
     /// Requested and not yet received.
-    in_flight: HashSet<(TextStyle, String)>,
+    in_flight: HashSet<RichKey>,
 }
 
 impl Prefetcher {
     fn spawn(fonts: &FontSystem) -> Option<Self> {
         let locale = fonts.locale().to_owned();
         let db = fonts.db().clone();
-        let (tx, req_rx) = mpsc::channel::<(TextStyle, Vec<String>)>();
+        let (tx, req_rx) = mpsc::channel::<PrefetchRequest>();
         let (res_tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("patina-shaping".into())
@@ -218,9 +287,13 @@ impl Prefetcher {
                     let (style, lines) = req;
                     let out: Vec<Shaped> = lines
                         .into_iter()
-                        .map(|t| {
-                            let (b, w) = shape(&mut fonts, &t, &style);
-                            (style, t, b, w)
+                        .map(|(t, spans)| {
+                            let (b, w) = if spans.is_empty() {
+                                shape(&mut fonts, &t, &style)
+                            } else {
+                                shape_rich(&mut fonts, &t, &style, &spans)
+                            };
+                            (style, t, spans, b, w)
                         })
                         .collect();
                     if res_tx.send(out).is_err() {
@@ -244,6 +317,7 @@ impl Prefetcher {
 pub struct TextSystem {
     fonts: FontSystem,
     cache: HashMap<TextStyle, HashMap<String, Entry>>,
+    rich: HashMap<RichKey, Entry>,
     frame: u64,
     /// Lines shaped on the UI thread since the last [`TextSystem::begin_frame`].
     pub shaped_this_frame: usize,
@@ -258,6 +332,7 @@ impl TextSystem {
         Self {
             fonts,
             cache: HashMap::new(),
+            rich: HashMap::new(),
             frame: 0,
             shaped_this_frame: 0,
             prefetched_this_frame: 0,
@@ -269,7 +344,7 @@ impl TextSystem {
     /// The font system and a read-only view of shaped lines, borrowed
     /// together (the renderer needs both at once).
     pub(crate) fn split(&mut self) -> (&mut FontSystem, ShapedLines<'_>) {
-        (&mut self.fonts, ShapedLines(&self.cache))
+        (&mut self.fonts, ShapedLines(&self.cache, &self.rich))
     }
 
     pub fn begin_frame(&mut self) {
@@ -280,16 +355,35 @@ impl TextSystem {
             return;
         };
         while let Ok(batch) = p.rx.try_recv() {
-            for (style, text, buffer, width) in batch {
-                p.in_flight.remove(&(style, text.clone()));
-                let map = self.cache.entry(style).or_default();
-                if let std::collections::hash_map::Entry::Vacant(v) = map.entry(text) {
+            for (style, text, spans, buffer, width) in batch {
+                let key: RichKey = (style, text, spans);
+                p.in_flight.remove(&key);
+                let entry = Entry {
+                    buffer,
+                    width,
+                    used: self.frame,
+                };
+                let (style, text, spans) = key;
+                let fresh = if spans.is_empty() {
+                    let map = self.cache.entry(style).or_default();
+                    match map.entry(text) {
+                        std::collections::hash_map::Entry::Vacant(v) => {
+                            v.insert(entry);
+                            true
+                        }
+                        _ => false,
+                    }
+                } else {
+                    match self.rich.entry((style, text, spans)) {
+                        std::collections::hash_map::Entry::Vacant(v) => {
+                            v.insert(entry);
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if fresh {
                     self.prefetched_this_frame += 1;
-                    v.insert(Entry {
-                        buffer,
-                        width,
-                        used: self.frame,
-                    });
                 }
             }
         }
@@ -302,10 +396,36 @@ impl TextSystem {
             map.retain(|_, e| e.used + 1 >= f);
         }
         self.cache.retain(|_, m| !m.is_empty());
+        self.rich.retain(|_, e| e.used + 1 >= f);
     }
 
     pub fn cached_lines(&self) -> usize {
-        self.cache.values().map(|m| m.len()).sum()
+        self.cache.values().map(|m| m.len()).sum::<usize>() + self.rich.len()
+    }
+
+    /// Shapes `text` with colored spans if needed (marking it used this
+    /// frame). Plain text (no spans) uses the plain cache.
+    pub fn ensure_rich(&mut self, text: &str, style: &TextStyle, spans: &[TextSpan]) {
+        if spans.is_empty() {
+            self.entry(text, style);
+            return;
+        }
+        let key: RichKey = (*style, text.to_owned(), spans.to_vec());
+        let frame = self.frame;
+        if let Some(e) = self.rich.get_mut(&key) {
+            e.used = frame;
+            return;
+        }
+        let (buffer, width) = shape_rich(&mut self.fonts, text, style, spans);
+        self.shaped_this_frame += 1;
+        self.rich.insert(
+            key,
+            Entry {
+                buffer,
+                width,
+                used: frame,
+            },
+        );
     }
 
     fn entry(&mut self, text: &str, style: &TextStyle) -> &mut Entry {
@@ -376,17 +496,27 @@ impl TextMeasure for TextSystem {
     }
 
     fn prefetch(&mut self, lines: &[String], style: &TextStyle) {
+        let lines: Vec<(String, Vec<TextSpan>)> =
+            lines.iter().map(|t| (t.clone(), Vec::new())).collect();
+        self.prefetch_rich(&lines, style);
+    }
+
+    fn prefetch_rich(&mut self, lines: &[(String, Vec<TextSpan>)], style: &TextStyle) {
         if !self.prefetch_enabled {
             return;
         }
         let frame = self.frame;
-        let map = self.cache.entry(*style).or_default();
-        let mut want = Vec::new();
-        for t in lines {
-            match map.get_mut(t.as_str()) {
-                // Keep lines shaped ahead alive while they stay ahead.
+        let mut want: Vec<RichKey> = Vec::new();
+        for (t, spans) in lines {
+            // Keep lines shaped ahead alive while they stay ahead.
+            let cached = if spans.is_empty() {
+                self.cache.entry(*style).or_default().get_mut(t.as_str())
+            } else {
+                self.rich.get_mut(&(*style, t.clone(), spans.clone()))
+            };
+            match cached {
                 Some(e) => e.used = e.used.max(frame),
-                None => want.push(t),
+                None => want.push((*style, t.clone(), spans.clone())),
             }
         }
         if want.is_empty() {
@@ -400,18 +530,18 @@ impl TextMeasure for TextSystem {
             }
         }
         let p = self.prefetcher.as_mut().expect("spawned");
-        let new: Vec<String> = want
+        let new: Vec<RichKey> = want
             .into_iter()
-            .filter(|t| !p.in_flight.contains(&(*style, (*t).clone())))
-            .cloned()
+            .filter(|k| !p.in_flight.contains(k))
             .collect();
         if new.is_empty() {
             return;
         }
         // Requests not answered yet are superseded by this one.
         p.in_flight.clear();
-        p.in_flight.extend(new.iter().map(|t| (*style, t.clone())));
-        if p.tx.send((*style, new)).is_err() {
+        p.in_flight.extend(new.iter().cloned());
+        let req = new.into_iter().map(|(_, t, sp)| (t, sp)).collect();
+        if p.tx.send((*style, req)).is_err() {
             self.prefetcher = None;
             self.prefetch_enabled = false;
         }

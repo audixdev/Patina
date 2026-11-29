@@ -4,7 +4,7 @@
 
 use crate::geom::{Point, Rect};
 use crate::icons::Icon;
-use crate::text::TextStyle;
+use crate::text::{TextSpan, TextStyle};
 use patina_theme::Color;
 
 /// A rectangle with optional rounded corners and an inner border.
@@ -28,6 +28,8 @@ pub struct TextPrim {
     pub origin: Point,
     pub color: Color,
     pub clip: Rect,
+    /// Colored runs (syntax highlighting); empty for plain text.
+    pub spans: Vec<TextSpan>,
 }
 
 /// An icon tinted with `color`, scaled to `rect`.
@@ -186,6 +188,31 @@ impl Scene {
     /// A text run whose line box is `line_height` tall. Culled if its line
     /// box (with the given width estimate) is entirely clipped.
     pub fn text(&mut self, origin: Point, text: &str, style: TextStyle, color: Color, width: f32) {
+        self.push_text(origin, text, style, color, width, Vec::new());
+    }
+
+    /// Like [`Scene::text`], with colored runs over `color`.
+    pub fn rich_text(
+        &mut self,
+        origin: Point,
+        text: &str,
+        style: TextStyle,
+        color: Color,
+        width: f32,
+        spans: Vec<TextSpan>,
+    ) {
+        self.push_text(origin, text, style, color, width, spans);
+    }
+
+    fn push_text(
+        &mut self,
+        origin: Point,
+        text: &str,
+        style: TextStyle,
+        color: Color,
+        width: f32,
+        spans: Vec<TextSpan>,
+    ) {
         let line = Rect::new(origin.x, origin.y, width.max(1.0), style.line_height);
         if text.is_empty() || self.clip.intersect(&line).is_empty() {
             self.culled += 1;
@@ -197,6 +224,7 @@ impl Scene {
             origin,
             color,
             clip: self.clip,
+            spans,
         });
     }
 

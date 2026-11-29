@@ -23,5 +23,12 @@ tracing.workspace = true
 unicode-segmentation.workspace = true
 arboard.workspace = true
 
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "shaping"
+harness = false
+
 [lints]
 workspace = true

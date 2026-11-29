@@ -122,7 +122,7 @@ impl Renderer {
         // Pass 1: shape everything (mutable cache access).
         for layer in &scene.layers {
             for t in &layer.texts {
-                text.ensure(&t.text, &t.style);
+                text.ensure_rich(&t.text, &t.style, &t.spans);
             }
         }
         let (instances, ranges) = build_instances(scene, scale, self.srgb);
@@ -163,7 +163,13 @@ impl Renderer {
                 })
                 .collect();
             let texts = layer.texts.iter().filter_map(|t| {
-                let buffer = lines.get(&t.text, &t.style)?;
+                let buffer = if t.spans.is_empty() {
+                    lines.get(&t.text, &t.style)?
+                } else {
+                    // The key is rebuilt per frame; ~one allocation per
+                    // highlighted row.
+                    lines.get_rich(&(t.style, t.text.clone(), t.spans.clone()))?
+                };
                 Some(TextArea {
                     buffer,
                     left: t.origin.x * scale,
