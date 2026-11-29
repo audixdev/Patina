@@ -907,3 +907,67 @@ fn clipping_widgets_clip_their_own_painting() {
     assert_eq!(clips[1], Rect::new(0.0, 0.0, 200.0, 200.0), "not clipped");
     let _ = b;
 }
+
+#[test]
+fn action_timers_fire_once_and_wake_the_loop() {
+    let mut u = ui(100.0, 100.0);
+    let root = u.add(Container::column());
+    u.set_root(root);
+    assert_eq!(u.next_wakeup(), None);
+    u.request_action_timer(root, std::time::Duration::from_millis(50));
+    // Replaced, not stacked.
+    u.request_action_timer(root, std::time::Duration::from_millis(100));
+    let due = u.next_wakeup().expect("a wakeup for the timer");
+    u.fire_action_timers(Instant::now());
+    assert!(u.take_actions().is_empty(), "not due yet");
+    u.tick(due, &mut MonoMeasure);
+    let a = u.take_actions();
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].kind, ActionKind::Timer);
+    assert_eq!(u.next_wakeup(), None);
+}
+
+#[test]
+fn tree_rows_offer_context_menus() {
+    use crate::widgets::{Tree, TreeModel};
+    struct M;
+    impl TreeModel for M {
+        fn len(&self) -> usize {
+            3
+        }
+        fn label(&self, _: usize) -> std::borrow::Cow<'_, str> {
+            "row".into()
+        }
+        fn depth(&self, _: usize) -> usize {
+            0
+        }
+        fn expandable(&self, _: usize) -> bool {
+            false
+        }
+        fn expanded(&self, _: usize) -> bool {
+            false
+        }
+        fn muted(&self, i: usize) -> bool {
+            i == 1
+        }
+    }
+    let mut u = ui(200.0, 200.0);
+    let t = u.add(Tree::new("t", M));
+    u.set_root(t);
+    u.layout(&mut MonoMeasure);
+    u.dispatch(
+        Event::PointerDown {
+            pos: Point::new(20.0, 30.0),
+            button: PointerButton::Secondary,
+            modifiers: Modifiers::NONE,
+            clicks: 1,
+        },
+        &mut MonoMeasure,
+    );
+    let acts: Vec<ActionKind> = u.take_actions().into_iter().map(|a| a.kind).collect();
+    assert!(acts.contains(&ActionKind::ContextMenu(1)), "{acts:?}");
+    // Muted rows paint in the muted color.
+    let s = u.paint(&mut MonoMeasure);
+    let muted = u.theme().colors.text_muted;
+    assert!(s.layers[0].texts.iter().any(|t| t.color == muted));
+}

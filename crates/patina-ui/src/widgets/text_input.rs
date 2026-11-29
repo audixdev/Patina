@@ -136,6 +136,12 @@ impl TextInput {
         }
     }
 
+    /// Selects the whole text (e.g. when a find field opens).
+    pub fn select_all(&mut self) {
+        self.anchor = 0;
+        self.caret = self.text.len();
+    }
+
     /// Replaces the selection with `s`.
     pub fn insert(&mut self, s: &str) {
         let r = self.selection();

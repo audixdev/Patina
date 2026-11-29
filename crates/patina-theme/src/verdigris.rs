@@ -79,6 +79,9 @@ pub fn dark() -> Theme {
             focus_ring: c(0xD39A5E), // copper
             selection: c(0x2B4B43),
             selection_inactive: c(0x243A34),
+            // Amber, apart from the verdigris selection.
+            find_match: c(0x3D3420),
+            find_match_current: c(0x6B5419),
             input_bg: c(0x0F1211),
             input_border: c(0x5E6A65),
             button_bg: c(0x28302D),
@@ -128,6 +131,8 @@ pub fn light() -> Theme {
             focus_ring: c(0xA85F22), // copper
             selection: c(0xBEE0D5),
             selection_inactive: c(0xDDE6E1),
+            find_match: c(0xF5E3B3),
+            find_match_current: c(0xE9C46A),
             input_bg: c(0xFFFFFF),
             input_border: c(0x8A8577),
             // One step darker than the status bar so buttons read there too.

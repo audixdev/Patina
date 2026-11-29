@@ -54,6 +54,9 @@ pub struct Colors {
     pub selection: Color,
     /// Selection in an unfocused editor.
     pub selection_inactive: Color,
+    /// Find matches in the editor, and the current one.
+    pub find_match: Color,
+    pub find_match_current: Color,
     pub input_bg: Color,
     /// Border of inputs. At least 3:1 against `input_bg` (WCAG 1.4.11).
     pub input_border: Color,
@@ -201,6 +204,8 @@ mod tests {
             ("button_bg_pressed", c.button_bg_pressed),
             ("current_line", c.current_line),
             ("selection_inactive", c.selection_inactive),
+            ("find_match", c.find_match),
+            ("find_match_current", c.find_match_current),
         ] {
             let t = contrast_ratio(c.text, bg);
             assert!(t >= AA_TEXT, "{}: text on {name} = {t:.2}", theme.name);

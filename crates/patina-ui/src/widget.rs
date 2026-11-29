@@ -60,6 +60,11 @@ pub enum ActionKind {
     Expanded(usize, bool),
     /// Keyboard focus moved to the action's source widget.
     Focused,
+    /// A context menu was asked for on a row (secondary click at
+    /// [`crate::Ui::pointer`], or Shift+F10 on the selected row).
+    ContextMenu(usize),
+    /// An app timer requested with [`crate::Ui::request_action_timer`].
+    Timer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

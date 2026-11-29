@@ -133,6 +133,9 @@ pub struct EditorView {
     pub(crate) a11y_window: std::cell::Cell<(usize, usize)>,
     /// Lines shaped ahead by the last paint (for tests and stats).
     pub prefetched: usize,
+    /// Find matches to highlight (sorted char ranges) and the current one.
+    find_matches: Vec<std::ops::Range<usize>>,
+    find_current: Option<usize>,
 }
 
 impl EditorView {
@@ -157,7 +160,28 @@ impl EditorView {
             label: "Editor".into(),
             a11y_window: std::cell::Cell::new((0, 0)),
             prefetched: 0,
+            find_matches: Vec::new(),
+            find_current: None,
         }
+    }
+
+    /// Highlights find matches (sorted, non-overlapping char ranges);
+    /// `current` indexes the one shown stronger.
+    pub fn set_find_matches(
+        &mut self,
+        matches: Vec<std::ops::Range<usize>>,
+        current: Option<usize>,
+    ) {
+        self.find_current = current.filter(|&c| c < matches.len());
+        self.find_matches = matches;
+    }
+
+    pub fn find_matches(&self) -> &[std::ops::Range<usize>] {
+        &self.find_matches
+    }
+
+    pub fn find_current(&self) -> Option<usize> {
+        self.find_current
     }
 
     pub fn editor(&self) -> &Editor {
@@ -547,6 +571,15 @@ impl EditorView {
             C::ToggleWordWrap => {
                 let on = !self.wrap_on;
                 self.set_word_wrap(on);
+            }
+            C::AddNextOccurrence => {
+                e.add_next_occurrence();
+            }
+            C::MoveToNextOccurrence => {
+                e.move_to_next_occurrence();
+            }
+            C::SelectAllOccurrences => {
+                e.select_all_occurrences();
             }
         }
         self.reveal = true;
@@ -957,6 +990,39 @@ impl EditorView {
                     Rect::new(text_area.x, scene_y, text_area.w, m.lh),
                     c.current_line,
                 );
+            }
+
+            // Find matches (under the selections).
+            let m0 = self.find_matches.partition_point(|f| f.end < abs0);
+            for (k, f) in self.find_matches[m0..].iter().enumerate() {
+                if f.start > line_end_abs {
+                    break;
+                }
+                let a = f.start.max(abs0);
+                let z = if last_row {
+                    f.end.min(line_end_abs)
+                } else {
+                    f.end.min(abs1)
+                };
+                if a >= z && !(last_row && f.end > line_end_abs) {
+                    continue;
+                }
+                let color = if self.find_current == Some(m0 + k) {
+                    c.find_match_current
+                } else {
+                    c.find_match
+                };
+                let text = cx.text();
+                let x0 = text.x_for_index(&shown, &m.style, l.byte_in_row(row.sub, a - line_start));
+                let mut x1 =
+                    text.x_for_index(&shown, &m.style, l.byte_in_row(row.sub, z - line_start));
+                if last_row && f.end > line_end_abs {
+                    x1 += m.char_w * 0.6;
+                }
+                let scene = cx.scene();
+                let prev = scene.push_clip(text_area);
+                scene.fill(Rect::new(text_left + x0, scene_y, x1 - x0, m.lh), color);
+                scene.set_clip(prev);
             }
 
             // Selections.

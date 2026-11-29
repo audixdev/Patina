@@ -68,6 +68,8 @@ pub struct Ui {
     /// Events posted by the application, delivered by [`Ui::flush_posted`].
     posted: Vec<(WidgetId, Event)>,
     timers: Vec<(WidgetId, Instant)>,
+    /// App timers: `ActionKind::Timer` from the widget when due.
+    action_timers: Vec<(WidgetId, Instant)>,
     exit_requested: bool,
     title: Option<String>,
     /// Focus requested by the application, applied by `flush_posted`.
@@ -106,6 +108,7 @@ impl Ui {
             clipboard: Box::new(MemoryClipboard::default()),
             posted: Vec::new(),
             timers: Vec::new(),
+            action_timers: Vec::new(),
             exit_requested: false,
             title: None,
             focus_request: None,
@@ -256,6 +259,7 @@ impl Ui {
             }
             self.anim.retain(|&a| a != w);
             self.timers.retain(|&(t, _)| t != w);
+            self.action_timers.retain(|&(t, _)| t != w);
             if self.root == Some(w) {
                 self.root = None;
             }
@@ -294,6 +298,18 @@ impl Ui {
         self.restyle(id);
         self.request_paint(id);
         self.a11y_dirty = true;
+        Some(r)
+    }
+
+    /// Like [`Ui::update`] for state that only changes painting (no new
+    /// style, layout or accessibility), e.g. editor highlights.
+    pub fn update_paint<T: Widget, R>(
+        &mut self,
+        id: WidgetId,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let r = f(downcast_mut::<T>(self.node_mut(id)?.widget.as_mut())?);
+        self.request_paint(id);
         Some(r)
     }
 
@@ -444,6 +460,7 @@ impl Ui {
         let timer = self
             .timers
             .iter()
+            .chain(&self.action_timers)
             .map(|&(_, t)| t)
             .chain(self.tooltip_due)
             .min();
@@ -530,6 +547,34 @@ impl Ui {
     /// The union of regions that changed since the last paint.
     pub fn damage(&self) -> Rect {
         self.damage
+    }
+
+    /// An app-level timer: an [`ActionKind::Timer`] action from `id` after
+    /// `after` (replacing an earlier one for `id`). For debouncing work in
+    /// the app (the event loop wakes for it; nothing runs while idle).
+    pub fn request_action_timer(&mut self, id: WidgetId, after: std::time::Duration) {
+        self.action_timers.retain(|&(t, _)| t != id);
+        self.action_timers.push((id, Instant::now() + after));
+    }
+
+    /// Fires due app timers now (tests, and [`Ui::tick`]).
+    pub fn fire_action_timers(&mut self, now: Instant) {
+        let due: Vec<WidgetId> = self
+            .action_timers
+            .iter()
+            .filter(|&&(_, t)| t <= now)
+            .map(|&(id, _)| id)
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        self.action_timers.retain(|&(_, t)| t > now);
+        for id in due {
+            self.actions.push(Action {
+                source: id,
+                kind: crate::widget::ActionKind::Timer,
+            });
+        }
     }
 
     pub fn take_actions(&mut self) -> Vec<Action> {
@@ -1092,6 +1137,7 @@ impl Ui {
                 self.send(id, &Event::Timer, text);
             }
         }
+        self.fire_action_timers(now);
         if self.anim.is_empty() {
             return;
         }

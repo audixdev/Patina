@@ -31,6 +31,18 @@ pub trait TreeModel {
     fn icon(&self, _row: usize) -> Option<Icon> {
         None
     }
+    /// Draw the label dimmed (e.g. git-ignored files).
+    fn muted(&self, _row: usize) -> bool {
+        false
+    }
+    /// Char indices of the label to mark (search matches).
+    fn highlights(&self, _row: usize) -> &[usize] {
+        &[]
+    }
+    /// Secondary text drawn dimmed after the label.
+    fn detail(&self, _row: usize) -> Option<Cow<'_, str>> {
+        None
+    }
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -253,6 +265,25 @@ impl Widget for Tree {
                 }
                 true
             }
+            Event::PointerDown {
+                pos,
+                button: PointerButton::Secondary,
+                ..
+            } => {
+                if let Some(i) = self.row_at(rect, *pos) {
+                    self.select_and_emit(cx, i);
+                    cx.emit(ActionKind::ContextMenu(i));
+                }
+                true
+            }
+            Event::Key(k)
+                if k.modifiers.shift
+                    && matches!(k.key, Key::Named(NamedKey::F(10)))
+                    && self.selected.is_some() =>
+            {
+                cx.emit(ActionKind::ContextMenu(self.selected.unwrap_or(0)));
+                true
+            }
             Event::Key(k) => {
                 let len = self.model.len();
                 if len == 0 {
@@ -334,10 +365,44 @@ impl Widget for Tree {
         self.update_range();
         let r = cx.rect();
         let focused = cx.is_focused();
-        let theme = cx.theme();
-        let style = TextRole::Body.style(theme);
+        let theme = cx.theme().clone();
+        let style = TextRole::Body.style(&theme);
         let pad_x = theme.spacing.sm;
         let c = &theme.colors;
+        let gap = theme.spacing.xs;
+        let off = self.scroll.offset().round();
+        let text_dy = ((self.row_h - style.line_height) / 2.0).max(0.0);
+        let rows = self.visible_rows();
+        let mark = c.find_match;
+        // Label widths (for the detail) and highlight runs, measured before
+        // borrowing the scene.
+        let detail_gap = theme.spacing.sm;
+        // (label width, highlight runs as (x, width)).
+        let mut extra: Vec<(f32, Vec<(f32, f32)>)> = Vec::new();
+        for i in rows.clone() {
+            let label = self.model.label(i);
+            let lw = if self.model.detail(i).is_some() {
+                cx.text().width(&label, &style)
+            } else {
+                0.0
+            };
+            let hl = self.model.highlights(i);
+            let mut runs = Vec::new();
+            if !hl.is_empty() {
+                let idx: Vec<(usize, usize)> = label
+                    .char_indices()
+                    .map(|(b, ch)| (b, b + ch.len_utf8()))
+                    .collect();
+                for &k in hl {
+                    if let Some(&(b0, b1)) = idx.get(k) {
+                        let x0 = cx.text().x_for_index(&label, &style, b0);
+                        let x1 = cx.text().x_for_index(&label, &style, b1);
+                        runs.push((x0, (x1 - x0).max(1.0)));
+                    }
+                }
+            }
+            extra.push((lw, runs));
+        }
         let (active, inactive, hover, text, icon_color, ring) = (
             c.list_active,
             c.list_hover,
@@ -346,13 +411,9 @@ impl Widget for Tree {
             c.text_muted,
             c.focus_ring,
         );
-        let gap = theme.spacing.xs;
-        let off = self.scroll.offset().round();
-        let text_dy = ((self.row_h - style.line_height) / 2.0).max(0.0);
-        let rows = self.visible_rows();
         let scene = cx.scene();
         let prev = scene.push_clip(r);
-        for i in rows {
+        for (k, i) in rows.enumerate() {
             let y = r.y + i as f32 * self.row_h - off;
             let row = Rect::new(r.x, y, r.w, self.row_h);
             if self.selected == Some(i) {
@@ -379,14 +440,35 @@ impl Widget for Tree {
                 scene.icon(Rect::new(x, iy, ICON_SIZE, ICON_SIZE), icon, icon_color);
                 x += ICON_SIZE + gap;
             }
+            let (lw, hl) = &extra[k];
+            for (hx, hw) in hl {
+                scene.fill(Rect::new(x + hx, y + text_dy, *hw, style.line_height), mark);
+            }
             let label = self.model.label(i);
+            let color = if self.model.muted(i) {
+                icon_color
+            } else {
+                text
+            };
             scene.text(
                 Point::new(x, y + text_dy),
                 &label,
                 style,
-                text,
+                color,
                 r.right() - x,
             );
+            if let Some(d) = self.model.detail(i) {
+                let dx0 = x + lw + detail_gap;
+                if dx0 < r.right() {
+                    scene.text(
+                        Point::new(dx0, y + text_dy),
+                        &d,
+                        style,
+                        icon_color,
+                        r.right() - dx0,
+                    );
+                }
+            }
         }
         scene.set_clip(prev);
     }

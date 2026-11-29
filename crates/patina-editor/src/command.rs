@@ -86,6 +86,12 @@ pub enum Command {
     InsertLineAbove,
     ToggleLineComment,
     ToggleWordWrap,
+    /// Ctrl+D: select the word, then add the next occurrence.
+    AddNextOccurrence,
+    /// Ctrl+K Ctrl+D: move the primary selection to the next occurrence.
+    MoveToNextOccurrence,
+    /// Ctrl+Shift+L: select every occurrence.
+    SelectAllOccurrences,
 }
 
 impl Command {
@@ -140,6 +146,9 @@ impl Command {
             InsertLineAbove => "editor.action.insertLineBefore",
             ToggleLineComment => "editor.action.commentLine",
             ToggleWordWrap => "editor.action.toggleWordWrap",
+            AddNextOccurrence => "editor.action.addSelectionToNextFindMatch",
+            MoveToNextOccurrence => "editor.action.moveSelectionToNextFindMatch",
+            SelectAllOccurrences => "editor.action.selectHighlights",
         }
     }
 
@@ -194,6 +203,9 @@ impl Command {
             InsertLineAbove,
             ToggleLineComment,
             ToggleWordWrap,
+            AddNextOccurrence,
+            MoveToNextOccurrence,
+            SelectAllOccurrences,
         ]);
         v
     }
@@ -214,6 +226,7 @@ impl Command {
             "cancelSelection" => "removeSecondaryCursors",
             "cursorWordRight" => "cursorWordEndRight",
             "cursorWordRightSelect" => "cursorWordEndRightSelect",
+            "editor.action.selectAllMatches" => "editor.action.selectHighlights",
             "editor.action.clipboardCopyWithSyntaxHighlightingAction" => {
                 "editor.action.clipboardCopyAction"
             }
@@ -250,6 +263,9 @@ impl Command {
             InsertLineAbove => "Insert Line Above",
             ToggleLineComment => "Toggle Line Comment",
             ToggleWordWrap => "Toggle Word Wrap",
+            AddNextOccurrence => "Add Selection to Next Find Match",
+            MoveToNextOccurrence => "Move Last Selection to Next Find Match",
+            SelectAllOccurrences => "Select All Occurrences of Find Match",
         }
     }
 
@@ -266,6 +282,9 @@ impl Command {
                 | Collapse
                 | Copy
                 | ToggleWordWrap
+                | AddNextOccurrence
+                | MoveToNextOccurrence
+                | SelectAllOccurrences
         )
     }
 }

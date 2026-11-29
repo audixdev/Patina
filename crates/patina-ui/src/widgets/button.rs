@@ -25,6 +25,12 @@ pub struct Button {
     variant: ButtonVariant,
     /// Pressed and the pointer is still inside.
     pressed: bool,
+    /// A toggle button's state (`None`: a plain push button).
+    toggled: Option<bool>,
+    /// Text shown instead of the label (which stays the accessible name
+    /// and the tooltip), e.g. "Aa" for "Match Case".
+    short: Option<String>,
+    compact: bool,
 }
 
 impl Button {
@@ -35,7 +41,37 @@ impl Button {
             label_hidden: false,
             variant: ButtonVariant::Secondary,
             pressed: false,
+            toggled: None,
+            short: None,
+            compact: false,
         }
+    }
+
+    /// A toggle button (drawn checked when `on`). Clicks still emit
+    /// `Clicked`; the owner flips the state with [`Button::set_toggled`].
+    pub fn toggle(mut self, on: bool) -> Self {
+        self.toggled = Some(on);
+        self
+    }
+
+    pub fn set_toggled(&mut self, on: bool) {
+        self.toggled = Some(on);
+    }
+
+    pub fn toggled(&self) -> Option<bool> {
+        self.toggled
+    }
+
+    /// Shows `text` instead of the label; the label becomes the tooltip.
+    pub fn short(mut self, text: impl Into<String>) -> Self {
+        self.short = Some(text.into());
+        self
+    }
+
+    /// Less padding (tool bars).
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
     }
 
     pub fn primary(mut self) -> Self {
@@ -63,6 +99,9 @@ impl Button {
     }
 
     fn shown_label(&self) -> &str {
+        if let Some(s) = &self.short {
+            return s;
+        }
         if self.icon.is_some() && self.label_hidden {
             ""
         } else {
@@ -91,8 +130,13 @@ impl Button {
 
 impl Widget for Button {
     fn style(&self, theme: &Theme) -> taffy::Style {
+        let (h, v) = if self.compact {
+            (theme.spacing.sm, theme.spacing.xxs)
+        } else {
+            (theme.spacing.lg, theme.spacing.xs)
+        };
         taffy::Style {
-            padding: pad(theme.spacing.lg, theme.spacing.xs),
+            padding: pad(h, v),
             flex_shrink: 0.0,
             align_self: Some(taffy::AlignSelf::CENTER),
             ..Default::default()
@@ -195,6 +239,19 @@ impl Widget for Button {
                 c.text,
             ),
         };
+        let checked = self.toggled == Some(true);
+        let (bg, ring) = if checked {
+            (
+                if hovered {
+                    c.button_bg_hover
+                } else {
+                    c.list_active
+                },
+                Some(c.accent),
+            )
+        } else {
+            (bg, None)
+        };
         let radius = theme.radii.md;
         let style = TextRole::Body.style(theme);
         let gap = theme.spacing.sm;
@@ -205,7 +262,10 @@ impl Widget for Button {
         let ty = r.y + ((r.h - style.line_height) / 2.0).max(0.0);
         let icon = self.icon;
         let scene = cx.scene();
-        scene.rounded(r, radius, bg);
+        match ring {
+            Some(ring) => scene.bordered(r, radius, bg, 1.0, ring),
+            None => scene.rounded(r, radius, bg),
+        }
         let prev = scene.push_clip(r);
         let mut x = x0;
         if let Some(icon) = icon {
@@ -218,7 +278,8 @@ impl Widget for Button {
     }
 
     fn tooltip(&self, _pos: Point, _rect: Rect) -> Option<String> {
-        (self.label_hidden && !self.label.is_empty()).then(|| self.label.clone())
+        ((self.label_hidden || self.short.is_some()) && !self.label.is_empty())
+            .then(|| self.label.clone())
     }
 
     fn role(&self) -> accesskit::Role {
@@ -229,5 +290,12 @@ impl Widget for Button {
         let n = cx.node();
         n.set_label(self.label.as_str());
         n.add_action(accesskit::Action::Click);
+        if let Some(on) = self.toggled {
+            n.set_toggled(if on {
+                accesskit::Toggled::True
+            } else {
+                accesskit::Toggled::False
+            });
+        }
     }
 }

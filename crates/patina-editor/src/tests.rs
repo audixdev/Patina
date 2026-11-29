@@ -481,6 +481,39 @@ fn unfocused_editor_hides_carets_and_dims_selection() {
     );
 }
 
+#[test]
+fn find_matches_are_painted_and_occurrence_commands_run() {
+    let mut t = T::new("foo bar foo\nfoo");
+    t.set(|v| v.set_find_matches(vec![0..3, 8..11, 12..15], Some(1)));
+    let s = t.paint();
+    let th = patina_ui::theme::Theme::default();
+    let count = |color| {
+        s.layers[0]
+            .quads
+            .iter()
+            .filter(|q| q.color == color)
+            .count()
+    };
+    assert_eq!(count(th.colors.find_match), 2);
+    assert_eq!(count(th.colors.find_match_current), 1);
+    // Ctrl+D through the command ID.
+    t.set(|v| v.editor_mut().set_caret(1));
+    t.set(|v| {
+        let mut c = patina_ui::MemoryClipboard::default();
+        let cmd =
+            crate::Command::from_id("editor.action.addSelectionToNextFindMatch", None).unwrap();
+        v.run(&cmd, &mut c);
+        v.run(&cmd, &mut c);
+    });
+    let n =
+        t.ui.widget::<EditorView>(t.id)
+            .unwrap()
+            .editor()
+            .selections()
+            .len();
+    assert_eq!(n, 2);
+}
+
 /// Records prefetch hints.
 #[derive(Default)]
 struct Recorder {
