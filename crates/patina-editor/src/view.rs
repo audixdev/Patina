@@ -3,7 +3,7 @@
 use crate::command::{Command, Move, default_binding};
 use crate::layout::{LineLayout, MAX_WRAP_BYTES, WrapMap};
 use patina_syntax::{HighlightId, Language, Notify, Syntax};
-use patina_text::{Editor, Selection, Selections};
+use patina_text::{Editor, Selection, Selections, TextEdits};
 use patina_ui::event::{Event, ImeEvent, Modifiers, PointerButton, ScrollPhase};
 use patina_ui::geom::{Point, Rect};
 use patina_ui::theme::{FontRole, Theme};
@@ -21,6 +21,73 @@ use unicode_width::UnicodeWidthStr;
 /// select-all of a huge file on every selection change would stall).
 const MAX_PRIMARY_CHARS: usize = 4 * 1024 * 1024;
 const CARET_W: f32 = 2.0;
+/// Edits kept for the language client before the log says "everything".
+const MAX_SYNC_EDITS: usize = 4096;
+
+/// How bad a [`Marker`] is (LSP's diagnostic severities).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
+/// A diagnostic range drawn as a squiggle. Byte offsets; they follow
+/// edits until the next [`EditorView::set_markers`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marker {
+    pub bytes: Range<usize>,
+    pub severity: Severity,
+}
+
+/// Moves `r` (bytes) through one edit.
+pub(crate) fn shift_range(r: &mut Range<usize>, e: &patina_text::TextEdit) {
+    let (s, oe, ne) = (e.start_byte, e.old_end_byte, e.new_end_byte);
+    let map = |b: usize, end: bool| {
+        if b < s || (b == s && end) {
+            b
+        } else if b >= oe {
+            b - oe + ne
+        } else if end {
+            ne
+        } else {
+            s
+        }
+    };
+    let a = map(r.start, false);
+    let z = map(r.end, true).max(a);
+    *r = a..z;
+}
+
+fn append_edits(log: &mut TextEdits, more: TextEdits) {
+    match (std::mem::take(log), more) {
+        (TextEdits::All, _) | (_, TextEdits::All) => *log = TextEdits::All,
+        (TextEdits::None, m) => *log = m,
+        (l, TextEdits::None) => *log = l,
+        (TextEdits::Some(mut a), TextEdits::Some(b)) => {
+            if a.len() + b.len() > MAX_SYNC_EDITS {
+                *log = TextEdits::All;
+            } else {
+                a.extend(b);
+                *log = TextEdits::Some(a);
+            }
+        }
+    }
+}
+
+/// Pointer-rest tracking for hovers.
+#[derive(Default)]
+struct HoverState {
+    /// Where the pointer stopped (char index, window point), waiting for
+    /// the delay.
+    pending: Option<(usize, Point)>,
+    /// The last rested position, reported by [`EditorView::hover_target`].
+    target: Option<(usize, Point)>,
+    /// The range a hover is shown for (chars); moving out of it emits
+    /// [`ActionKind::HoverEnded`].
+    shown: Option<Range<usize>>,
+}
 
 /// Geometry derived from the theme, the font and the widget size. Offsets
 /// are relative to the widget's rectangle.
@@ -146,6 +213,22 @@ pub struct EditorView {
     hl_cache: Option<HlCache>,
     /// Resolved styles per (root scope, highlight) for one theme.
     styles: StyleCache,
+    /// Edits for a language client (`Some` once tracking is on).
+    sync_edits: Option<TextEdits>,
+    /// Diagnostics, sorted by start.
+    markers: Vec<Marker>,
+    /// The longest marker (bytes), to find the visible ones by binary
+    /// search.
+    marker_max_len: usize,
+    /// Ranges an owner keeps track of through edits (snippet tab stops).
+    tracked: Vec<Range<usize>>,
+    /// The primary caret at the last paint (window coordinates), if it was
+    /// visible.
+    caret_rect: Option<Rect>,
+    hover: HoverState,
+    /// Emit [`ActionKind::PointerRested`] after the pointer rests this
+    /// long over text (`editor.hover.delay`); `None`: no hovers.
+    pub hover_delay: Option<std::time::Duration>,
 }
 
 struct HlCache {
@@ -215,7 +298,82 @@ impl EditorView {
             syntax: None,
             hl_cache: None,
             styles: StyleCache::default(),
+            sync_edits: None,
+            markers: Vec::new(),
+            marker_max_len: 0,
+            tracked: Vec::new(),
+            caret_rect: None,
+            hover: HoverState::default(),
+            hover_delay: None,
         }
+    }
+
+    // ----- language client support ------------------------------------------
+
+    /// Starts (or stops) keeping buffer edits for
+    /// [`EditorView::take_sync_edits`]. Starting reports everything as
+    /// changed.
+    pub fn track_edits(&mut self, on: bool) {
+        self.sync_edits = on.then_some(TextEdits::All);
+    }
+
+    /// The buffer edits since the last call (each in the coordinates of the
+    /// text after the previous ones); `All` after the document was replaced
+    /// or too many edits. Call before sending the current text anywhere.
+    pub fn take_sync_edits(&mut self) -> TextEdits {
+        self.sync_syntax();
+        match self.sync_edits.as_mut() {
+            Some(l) => std::mem::take(l),
+            None => TextEdits::All,
+        }
+    }
+
+    /// Replaces the diagnostics (byte ranges in the current text).
+    pub fn set_markers(&mut self, mut markers: Vec<Marker>) {
+        self.sync_syntax();
+        markers.sort_by_key(|m| (m.bytes.start, m.bytes.end));
+        self.marker_max_len = markers.iter().map(|m| m.bytes.len()).max().unwrap_or(0);
+        self.markers = markers;
+    }
+
+    pub fn markers(&self) -> &[Marker] {
+        &self.markers
+    }
+
+    /// Byte ranges that follow edits like markers (not drawn).
+    pub fn set_tracked(&mut self, ranges: Vec<Range<usize>>) {
+        self.sync_syntax();
+        self.tracked = ranges;
+    }
+
+    pub fn tracked(&self) -> &[Range<usize>] {
+        &self.tracked
+    }
+
+    /// Line height and advance of `0` at the last layout.
+    pub fn line_height(&self) -> f32 {
+        self.m.lh
+    }
+
+    pub fn char_width(&self) -> f32 {
+        self.m.char_w
+    }
+
+    /// The primary caret's rectangle at the last paint (window
+    /// coordinates); `None` when it was scrolled out of view.
+    pub fn caret_rect(&self) -> Option<Rect> {
+        self.caret_rect
+    }
+
+    /// Where the pointer last rested (char index, window point).
+    pub fn hover_target(&self) -> Option<(usize, Point)> {
+        self.hover.target
+    }
+
+    /// A hover is shown for `range` (chars): moving the pointer out of it
+    /// emits [`ActionKind::HoverEnded`]. `None` when it was hidden.
+    pub fn set_hover_shown(&mut self, range: Option<Range<usize>>) {
+        self.hover.shown = range;
     }
 
     /// Sets the language and starts highlighting with it (if it has a
@@ -242,6 +400,10 @@ impl EditorView {
 
     fn restart_syntax(&mut self) {
         self.editor.take_text_edits();
+        if let Some(l) = self.sync_edits.as_mut() {
+            *l = TextEdits::All;
+        }
+        self.markers.clear();
         self.hl_cache = None;
         self.syntax = self
             .notify
@@ -257,20 +419,49 @@ impl EditorView {
     /// Blocks until the syntax worker parsed the current text (tests,
     /// benches). False on timeout or without a grammar.
     pub fn wait_syntax(&mut self, timeout: std::time::Duration) -> bool {
-        let edits = self.editor.take_text_edits();
-        let rope = self.editor.buffer().rope().clone();
+        self.sync_syntax();
         match self.syntax.as_mut() {
-            Some(s) => {
-                s.edit(edits, &rope);
-                s.wait(timeout)
-            }
+            Some(s) => s.wait(timeout),
             None => false,
         }
     }
 
-    /// Hands buffer edits to the syntax (cheap; parsing is on the worker).
+    /// Hands buffer edits to the syntax (cheap; parsing is on the worker),
+    /// moves the markers through them and logs them for the language
+    /// client.
     fn sync_syntax(&mut self) {
         let edits = self.editor.take_text_edits();
+        if edits == TextEdits::None {
+            return;
+        }
+        match &edits {
+            TextEdits::Some(v) => {
+                if !self.markers.is_empty() || !self.tracked.is_empty() {
+                    for e in v {
+                        for m in &mut self.markers {
+                            shift_range(&mut m.bytes, e);
+                        }
+                        for r in &mut self.tracked {
+                            shift_range(r, e);
+                        }
+                    }
+                    self.marker_max_len = self
+                        .markers
+                        .iter()
+                        .map(|m| m.bytes.len())
+                        .max()
+                        .unwrap_or(0);
+                }
+            }
+            TextEdits::All => {
+                self.markers.clear();
+                self.tracked.clear();
+            }
+            TextEdits::None => {}
+        }
+        if let Some(l) = self.sync_edits.as_mut() {
+            append_edits(l, edits.clone());
+        }
         if let Some(s) = self.syntax.as_mut() {
             s.edit(edits, self.editor.buffer().rope());
         }
@@ -970,6 +1161,33 @@ impl EditorView {
         (speed(dx), speed(dy))
     }
 
+    /// Pointer moved over the widget (no button held): restart the hover
+    /// delay when it is over a different character, end a shown hover
+    /// when it left its range.
+    fn pointer_hover(&mut self, cx: &mut EventCx, rect: Rect, pos: Point) {
+        let over_text = pos.x >= rect.x + self.m.text_x && pos.x < rect.right() - SCROLLBAR_W;
+        let hit = over_text.then(|| self.hit(cx.text(), rect, pos).pos);
+        if let Some(r) = &self.hover.shown
+            && !hit.is_some_and(|h| r.contains(&h) || (r.end == h && h > r.start))
+        {
+            self.hover.shown = None;
+            cx.emit(ActionKind::HoverEnded);
+        }
+        let Some(delay) = self.hover_delay else {
+            return;
+        };
+        match hit {
+            Some(h) if self.hover.pending.map(|p| p.0) != Some(h) => {
+                if self.hover.shown.is_none() {
+                    self.hover.pending = Some((h, pos));
+                    cx.request_timer(delay);
+                }
+            }
+            Some(_) => {}
+            None => self.hover.pending = None,
+        }
+    }
+
     fn changed(&mut self, cx: &mut EventCx, rev: u64, sels: &Selections) {
         if self.editor.revision() != rev {
             cx.emit(ActionKind::TextChanged);
@@ -1101,6 +1319,35 @@ impl EditorView {
             .map(|s| b.char_to_line(s.head))
             .collect();
 
+        // Diagnostics on the visible lines, as char ranges.
+        let row_markers: Vec<(std::ops::RangeInclusive<usize>, patina_ui::theme::Color)> = {
+            let vb0 = b.rope().char_to_byte(vis_start);
+            let vb1 = b.rope().char_to_byte(vis_end);
+            let len = b.len_bytes();
+            // Sorted by start (edits keep the order); the longest marker
+            // bounds how far before the visible text one can start.
+            let max_len = self.marker_max_len;
+            let from = self
+                .markers
+                .partition_point(|mk| mk.bytes.start + max_len < vb0);
+            self.markers[from..]
+                .iter()
+                .take_while(|mk| mk.bytes.start <= vb1)
+                .filter(|mk| mk.bytes.start <= vb1 && mk.bytes.end >= vb0)
+                .filter_map(|mk| {
+                    let color = match mk.severity {
+                        Severity::Error => c.error,
+                        Severity::Warning => c.warning,
+                        Severity::Info => c.info,
+                        Severity::Hint => return None,
+                    };
+                    let a = b.rope().byte_to_char(mk.bytes.start.min(len));
+                    let z = b.rope().byte_to_char(mk.bytes.end.min(len));
+                    Some((a..=z, color))
+                })
+                .collect()
+        };
+
         // Pre-edit text is spliced into the primary caret's row.
         let (p_line, p_col) = b.char_to_line_col(primary.head);
         let pre = self.preedit.clone().filter(|_| focused);
@@ -1230,6 +1477,40 @@ impl EditorView {
                 }
                 scene.set_clip(prev);
             }
+            // Diagnostics: squiggles under the text.
+            for (mk, color) in &row_markers {
+                let (a, z) = (*mk).clone().into_inner();
+                if z < abs0 || a > line_end_abs {
+                    continue;
+                }
+                let a2 = a.max(abs0);
+                let z2 = if last_row {
+                    z.min(line_end_abs)
+                } else {
+                    z.min(abs1)
+                };
+                if a2 > z2 || (a2 == z2 && a > abs0 && a2 != a) {
+                    continue;
+                }
+                let text = cx.text();
+                let x0 =
+                    text.x_for_index(&shown, &m.style, l.byte_in_row(row.sub, a2 - line_start));
+                let x1 =
+                    text.x_for_index(&shown, &m.style, l.byte_in_row(row.sub, z2 - line_start));
+                // Empty ranges (and ones on a line break) still show.
+                let x1 = x1.max(x0 + m.char_w * 0.8);
+                let scene = cx.scene();
+                let prev = scene.push_clip(text_area);
+                squiggle(
+                    scene,
+                    text_left + x0,
+                    text_left + x1,
+                    scene_y + m.lh - 3.0,
+                    *color,
+                );
+                scene.set_clip(prev);
+            }
+
             if let Some(pr) = &pre_range {
                 let text = cx.text();
                 let x0 = text.x_for_index(&shown, &m.style, pr.start);
@@ -1281,6 +1562,7 @@ impl EditorView {
                     .text(Point::new(x, scene_y), &num, m.style, color, nw);
             }
         }
+        self.caret_rect = ime_rect;
         if focused {
             let scene = cx.scene();
             let prev = scene.push_clip(text_area);
@@ -1363,6 +1645,24 @@ impl Widget for EditorView {
             }
             Event::PointerUp { .. } if self.bar_drag.is_some() => {
                 self.bar_drag = None;
+                return true;
+            }
+            Event::PointerMove { pos, .. } if self.drag.is_none() && !cx.has_capture() => {
+                self.pointer_hover(cx, rect, *pos);
+                return false;
+            }
+            Event::PointerLeave => {
+                self.hover.pending = None;
+                if self.hover.shown.take().is_some() {
+                    cx.emit(ActionKind::HoverEnded);
+                }
+                return false;
+            }
+            Event::Timer => {
+                if let Some(p) = self.hover.pending.take() {
+                    self.hover.target = Some(p);
+                    cx.emit(ActionKind::PointerRested);
+                }
                 return true;
             }
             Event::PointerDown {
@@ -1576,6 +1876,26 @@ impl Widget for EditorView {
 
     fn accessibility(&self, cx: &mut A11yCx) {
         crate::a11y::build(self, cx);
+    }
+}
+
+/// A wavy underline from `x0` to `x1` with its top at `y`.
+fn squiggle(
+    scene: &mut patina_ui::Scene,
+    x0: f32,
+    x1: f32,
+    y: f32,
+    color: patina_ui::theme::Color,
+) {
+    const STEP: f32 = 2.0;
+    let mut x = x0;
+    let mut k = 0;
+    while x < x1 {
+        let w = STEP.min(x1 - x);
+        let dy = if k % 2 == 0 { 0.0 } else { 1.0 };
+        scene.fill(Rect::new(x, y + dy, w, 1.0), color);
+        x += STEP;
+        k += 1;
     }
 }
 

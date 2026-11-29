@@ -17,7 +17,7 @@ mod view;
 
 pub use a11y::{MAX_RUN_CHARS, WINDOW_LINES};
 pub use command::{Command, Move, default_binding};
-pub use view::EditorView;
+pub use view::{EditorView, Marker, Severity};
 
 #[cfg(test)]
 mod tests;

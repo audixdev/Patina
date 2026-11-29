@@ -692,3 +692,118 @@ fn rows_ahead_are_prefetched_with_their_colors() {
         "every row ahead has its keyword colored"
     );
 }
+
+#[test]
+fn markers_follow_edits_and_are_drawn_as_squiggles() {
+    use crate::{Marker, Severity};
+    let mut t = T::new("let bad = 1;\nok\n");
+    t.set(|v| {
+        v.set_markers(vec![
+            Marker {
+                bytes: 4..7,
+                severity: Severity::Error,
+            },
+            Marker {
+                bytes: 13..13,
+                severity: Severity::Warning,
+            },
+            Marker {
+                bytes: 0..3,
+                severity: Severity::Hint,
+            },
+        ])
+    });
+    let s = t.paint();
+    let th = patina_ui::theme::Theme::default();
+    let quads = |s: &patina_ui::Scene, c| {
+        s.layers[0]
+            .quads
+            .iter()
+            .filter(|q| q.color == c)
+            .map(|q| q.rect)
+            .collect::<Vec<_>>()
+    };
+    let err = quads(&s, th.colors.error);
+    // A wave of 2 px steps under "bad" (3 chars), alternating rows.
+    assert_eq!(err.len(), (3.0 * ADV / 2.0).ceil() as usize);
+    assert!(err.iter().all(|r| r.y >= LH - 4.0 && r.y < LH));
+    assert!((err[0].x - TEXT_X).abs() < 1e-3 + 4.0 * ADV);
+    // An empty range still shows; hints are not drawn.
+    assert!(!quads(&s, th.colors.warning).is_empty());
+    assert!(quads(&s, th.colors.info).is_empty());
+    // Typing before them moves them (bytes).
+    t.set(|v| v.editor_mut().set_caret(0));
+    t.typ("éé");
+    let m = t.view().markers().to_vec();
+    assert_eq!(m[0].bytes, 4..7, "an insertion at a start pushes it");
+    assert_eq!(m[1].bytes, 8..11);
+    // Deleting the marked text collapses it.
+    t.set(|v| {
+        v.editor_mut()
+            .set_selections(Selections::single(Selection::new(6, 9)));
+    });
+    t.key(NamedKey::Backspace, Modifiers::NONE);
+    let m = t.view().markers().to_vec();
+    assert_eq!(
+        m.iter()
+            .find(|m| m.severity == Severity::Error)
+            .unwrap()
+            .bytes,
+        8..8
+    );
+}
+
+#[test]
+fn sync_edits_collect_until_taken() {
+    use patina_text::TextEdits;
+    let mut t = T::new("abc");
+    // Not tracking: callers get "everything".
+    t.set(|v| assert_eq!(v.take_sync_edits(), TextEdits::All));
+    t.set(|v| v.track_edits(true));
+    t.set(|v| assert_eq!(v.take_sync_edits(), TextEdits::All, "starts with all"));
+    t.set(|v| assert_eq!(v.take_sync_edits(), TextEdits::None));
+    t.set(|v| v.editor_mut().set_caret(3));
+    t.typ("de");
+    // The syntax already took the buffer's log at paint; the view kept
+    // a copy.
+    t.paint();
+    t.set(|v| match v.take_sync_edits() {
+        TextEdits::Some(e) => {
+            assert_eq!(e.len(), 2);
+            assert_eq!((e[1].start_byte, e[1].new_end_byte), (4, 5));
+        }
+        other => panic!("{other:?}"),
+    });
+    t.set(|v| v.set_editor(Editor::new(Buffer::from_str("new"))));
+    t.set(|v| assert_eq!(v.take_sync_edits(), TextEdits::All));
+}
+
+#[test]
+fn resting_pointer_reports_a_hover_target() {
+    let mut t = T::new("hello world\n");
+    t.set(|v| v.hover_delay = Some(std::time::Duration::from_millis(10)));
+    let p = T::at(0, 7.0);
+    t.ev(Event::PointerMove {
+        pos: p,
+        modifiers: Modifiers::NONE,
+    });
+    t.ui.take_actions();
+    t.ui.tick(
+        std::time::Instant::now() + std::time::Duration::from_millis(50),
+        &mut t.m,
+    );
+    let acts = t.ui.take_actions();
+    assert!(
+        acts.iter().any(|a| a.kind == ActionKind::PointerRested),
+        "{acts:?}"
+    );
+    assert_eq!(t.view().hover_target().map(|h| h.0), Some(7));
+    // Leaving the shown range ends the hover.
+    t.set(|v| v.set_hover_shown(Some(6..11)));
+    t.ev(Event::PointerMove {
+        pos: T::at(0, 1.0),
+        modifiers: Modifiers::NONE,
+    });
+    let acts = t.ui.take_actions();
+    assert!(acts.iter().any(|a| a.kind == ActionKind::HoverEnded));
+}
