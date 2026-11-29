@@ -325,6 +325,11 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
         "",
     ),
     ("ctrl+k ctrl+t", "workbench.action.selectTheme", ""),
+    (
+        "ctrl+k m",
+        "workbench.action.editor.changeLanguageMode",
+        "editorIsOpen",
+    ),
     ("ctrl+q", "workbench.action.quit", ""),
     ("escape", "workbench.action.closeQuickOpen", "inQuickOpen"),
     (

@@ -99,6 +99,18 @@ check the real window, the real file system and the real trash.
 | Search include/exclude globs (`*.rs`, `crates/**`), toggles; Replace All asks, edits open files in their editors and others on disk | not run |
 | Large file (100 MB): typing in the find field does not freeze; Enter searches (~20 ms) | not run |
 
+## Syntax and themes (M7)
+
+| Case | Result |
+|---|---|
+| Open a Rust, Markdown (with code fences), TOML, JSON, Python, TS/TSX, Go, C, YAML and shell file: colors appear within a frame or two; status bar shows the language | Rust and Markdown seen in screenshots (2026-11-29); the rest not run |
+| Type fast in a 10k-line Rust file: colors follow the text (no flashing to plain), no stutter | not run |
+| Open a `.txt` file, Ctrl+K M → "Python": highlighting starts; "Auto Detect" goes back | not run |
+| `"files.associations": { "*.conf": "shellscript" }` in settings: open `.conf` files are colored after saving the settings | not run |
+| Preferences: Import Color Themes from VS Code (with themes installed in VSCodium/Code): message counts them, picker lists them; choosing one recolors editor and chrome; restart keeps it | not run |
+| Imported light theme: selection, find matches, line numbers and status bar readable | not run |
+| Ctrl+/ toggles the comment token of the detected language (`#` in Python/YAML/shell, `//` in Rust/JSONC) | not run |
+
 ## Screen reader (M10)
 
 Orca on GNOME and KDE: the editor reads as a multi-line text field; arrow

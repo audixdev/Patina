@@ -58,6 +58,10 @@ Accepted decisions (see `docs/adr/`):
 - ADR 0003 — Widgets: retained tree with taffy flexbox, events bubble from
   the hit/focused widget, widgets report through an action queue, explicit
   invalidation, painting into a plain `Scene` (GPU-free tests).
+- ADR 0004 — Highlighting: tree-sitter with
+  statically linked grammars, parsed on the `patina-syntax` worker thread;
+  tokens named by TextMate scopes so VS Code themes, Phase 2 TextMate
+  grammars and LSP semantic tokens share one theme engine.
 
 Known pitfalls:
 - GPU bring-up dominates startup. Never let wgpu initialise all backends;
@@ -82,13 +86,21 @@ Known pitfalls:
   Quick Open and search walk the tree when they run.
 - `patina --command 'ID [JSON args]'` runs commands after startup
   (manual tests, screenshots, benches with the find bar open).
+- Syntax: the UI thread never parses. `EditorView::prepare` hands buffer
+  edits (`take_text_edits`) to `Syntax::edit` (edits the trees, queues a
+  reparse); the worker wakes the shell (`ShellMsg::Syntax`), painting
+  polls and queries only the visible lines. Grammar queries compile on
+  the worker on first use (~5–30 ms each). Injections are reused unless
+  an edit touches them; the injection query runs over changed ranges
+  only (`crates/patina-syntax/src/worker.rs`).
 
 Repository layout:
 - `crates/` — Rust workspace crates. Dependency direction (see
   `docs/roadmap.md`, Phase 1 crate layout): `patina-app` (the `patina`
   binary) → `patina-workbench` → `patina-editor`/`patina-workspace`/
   `patina-lsp`/`patina-terminal` → `patina-ui` → `patina-theme`;
-  `patina-text`, `patina-syntax`, `patina-rpc` (shared JSON-RPC framing),
+  `patina-text`, `patina-syntax` (languages, tree-sitter, highlights),
+  `patina-rpc` (shared JSON-RPC framing),
   `patina-exthost`.
 - `assets/` — bundled assets (`icons/lucide`: Lucide subset, ISC; listed in
   `THIRD_PARTY_NOTICES`).
@@ -101,7 +113,8 @@ Repository layout:
 
 Runtime directories: XDG on Linux (`~/.config/patina`, `~/.local/state/patina/logs`, …).
 Settings and keybindings: `<config>/settings.json` and `keybindings.json`
-(VS Code format, JSONC); workspace settings in `<folder>/.vscode/settings.json`;
+(VS Code format, JSONC); color themes in `<config>/themes/*.json` (VS Code
+format); workspace settings in `<folder>/.vscode/settings.json`;
 the layout per workspace in `<state>/workspaces/`.
 Set `PATINA_HOME=<dir>` to keep everything under one directory; use it in
 tests and when running the binary from agents, so real user dirs stay
@@ -161,6 +174,8 @@ nix-shell --run "target/release/patina --bench-type 1000 FILE"   # keystroke -> 
 nix-shell --run "target/release/patina --bench-scroll 500 FILE"  # page-jump scrolling
 nix-shell --run "cargo bench -p patina-workspace"      # Quick Open matcher (100k paths)
 nix-shell --run "cargo bench -p patina-text --bench find"        # in-buffer find
+nix-shell --run "cargo bench -p patina-syntax --bench highlight" # parse/highlight, 10k-line Rust
+nix-shell --run "cargo bench -p patina-ui --bench shaping"       # plain vs colored line shaping
 nix-shell --run "cargo run -p ui-spike --release"      # Phase 0 UI spike
 nix-shell --run "cargo run -p exthost-spike"           # Phase 0 ext host spike
 ```

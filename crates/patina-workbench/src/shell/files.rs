@@ -397,11 +397,11 @@ impl Shell {
                 }
             }
         }
-        for (view, title, p) in views {
-            ui.update::<EditorView, _>(view, |v| {
-                v.set_label(title);
-                v.comment_prefix = comment_prefix(&p);
-            });
+        for (view, title, _) in views {
+            ui.update::<EditorView, _>(view, |v| v.set_label(title));
+            if let Some((g, i)) = self.find_view(view) {
+                self.apply_language(ui, g, i);
+            }
         }
         self.refresh_tabs(ui);
         self.update_title(ui);

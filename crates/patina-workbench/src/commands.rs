@@ -297,6 +297,16 @@ const WORKBENCH: &[(&str, &str, &str)] = &[
     ),
     ("workbench.action.selectTheme", "Preferences", "Color Theme"),
     (
+        "patina.importColorThemes",
+        "Preferences",
+        "Import Color Themes from VS Code",
+    ),
+    (
+        "workbench.action.editor.changeLanguageMode",
+        "",
+        "Change Language Mode",
+    ),
+    (
         "workbench.action.toggleLightDarkThemes",
         "Preferences",
         "Toggle between Light/Dark Themes",

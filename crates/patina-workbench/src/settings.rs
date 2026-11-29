@@ -23,6 +23,8 @@ pub enum Kind {
     Enum(&'static [&'static str]),
     /// An object of glob → bool (`files.exclude`).
     GlobMap,
+    /// An object of string → string (`files.associations`).
+    StrMap,
 }
 
 #[derive(Clone, Debug)]
@@ -42,6 +44,7 @@ impl Schema {
                 .is_some_and(|f| f.fract() == 0.0 && f >= *min as f64 && f <= *max as f64),
             (Kind::Str, Value::String(_)) => true,
             (Kind::GlobMap, Value::Object(m)) => m.values().all(Value::is_boolean),
+            (Kind::StrMap, Value::Object(m)) => m.values().all(Value::is_string),
             // Accept any string for enums whose values VS Code extends
             // (themes): only `workbench.colorTheme` is open-ended.
             (Kind::Enum(vals), Value::String(s)) => {
@@ -115,6 +118,12 @@ pub fn core_schema() -> Vec<Schema> {
             kind: Kind::Bool,
             default: json!(true),
             description: "Linux: offer the selection as the primary selection; paste it with a middle click.",
+        },
+        Schema {
+            key: "files.associations",
+            kind: Kind::StrMap,
+            default: json!({}),
+            description: "File patterns (`*.conf`, `**/docs/*.txt`) and the language ID to open them as.",
         },
         Schema {
             key: "files.exclude",
@@ -219,6 +228,17 @@ pub fn workspace_settings_path(folder: &Path) -> PathBuf {
 }
 
 impl Settings {
+    /// The entries of a string → string setting (`files.associations`).
+    pub fn str_map(&self, key: &str) -> Vec<(String, String)> {
+        match self.get(key) {
+            Some(Value::Object(m)) => m
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The enabled globs of a glob → bool setting (`files.exclude`).
     pub fn globs(&self, key: &str) -> Vec<String> {
         match self.get(key) {

@@ -45,6 +45,42 @@ Other tokens:
 - Focus is shown only after keyboard navigation (a 2-px copper ring
   outside the widget); pointer interaction hides it.
 
+### Syntax colors (M7)
+
+Also original, chosen around the copper / verdigris pair; written as
+TextMate scope rules in `verdigris.rs` (the same engine as imported VS
+Code themes). Every color is AA (4.5:1) on the editor background and the
+current line, and at least 3:1 on the selection (unit-tested).
+
+| Role | Dark | Light | Scopes (abridged) |
+|---|---|---|---|
+| Comments (italic) | `#8A968F` | `#636D68` | `comment` |
+| Keywords | `#D9A06A` copper | `#95501A` | `keyword`, `storage`, `entity.name.tag` |
+| Strings | `#A9C98C` lichen | `#4A6828` | `string`, `markup.inline.raw` |
+| Escapes, regexps | `#E2C46E` brass | `#765900` | `constant.character.escape`, `string.regexp` |
+| Numbers, constants | `#E79A8A` rose clay | `#A23D30` | `constant.numeric`, `constant.language` |
+| Functions, headings (bold) | `#6FCDB2` verdigris | `#12685A` | `entity.name.function`, `markup.heading` |
+| Types | `#86BEDB` patina blue | `#1D5C84` | `entity.name.type`, `support.type` |
+| Parameters | `#E0CFA6` sand | `#6A5525` | `variable.parameter` |
+| Properties | `#B9D2C7` pale mint | `#3D5A4F` | `variable.other.property` |
+| Attributes, macros | `#BFA6DA` lavender | `#6C4A92` | `entity.other.attribute-name`, `entity.name.function.macro` |
+| Operators / punctuation | `#AAB8B1` / `#949F99` | `#4F5A55` / `#5A6560` | `keyword.operator` / `punctuation` |
+
+`self`/`this` (`variable.language`) are keyword-colored italics. Plain
+identifiers keep the text color, so code does not turn into confetti.
+
+### Imported VS Code themes (M7)
+
+`patina_theme::vscode` maps a VS Code theme's `colors` onto Patina's
+tokens; the full table is `COLOR_KEYS` in that file (first key present
+wins, e.g. `surface` ← `sideBar.background`, then `panel.background`,
+then `editor.background`). Tokens with none of their keys keep the
+Verdigris value of the same kind, so sparse themes stay coherent.
+Translucent colors are flattened onto the surface they sit on (selection
+and line highlight over the editor background), except scrollbar thumbs.
+Imported themes keep Patina's spacing, radii, type scale and icons: only
+colors change, so the UI stays recognisably Patina.
+
 ## Layout and conventions
 
 - Layout and terminology follow VS Code's functional conventions (activity

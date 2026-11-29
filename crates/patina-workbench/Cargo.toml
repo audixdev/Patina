@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 patina-ui.workspace = true
 patina-editor.workspace = true
+patina-syntax.workspace = true
 patina-text.workspace = true
 tracing.workspace = true
 patina-workspace.workspace = true

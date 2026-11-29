@@ -263,21 +263,47 @@ startup) come first.
   through edits instead of re-searching); Quick Open on a worker thread
   for huge repositories; icons for the find bar toggles (text for now)
 
-#### M7: Syntax and themes (`patina-syntax`, `patina-theme`)
-- [ ] **ADR 0004: highlighting.** Tree-sitter (MIT) as the core
-      highlighter with incremental reparse on edits. How it coexists with
-      **TextMate grammars**, which many VS Code language extensions
-      contribute *instead of* tree-sitter grammars (relevant for Phase 2).
-      Grammar distribution: statically linked vs. loaded at runtime
-      (shared objects or tree-sitter's wasm loader)
-- [ ] Bundled grammars for Rust, TOML, JSON, Markdown, JS/TS, Python, C,
-      Go, YAML, shell, each license-checked and listed in
-      `THIRD_PARTY_NOTICES` if code is vendored
-- [ ] Mapping from tree-sitter capture names to TextMate scopes, so VS Code
-      themes' `tokenColors` apply; `semanticTokenColors` for LSP tokens
-- [ ] VS Code theme import: JSON themes (`colors`, `tokenColors`,
-      `semanticTokenColors`), mapped onto Patina's tokens with documented
-      fallbacks for unmapped keys
+#### M7: Syntax and themes (`patina-syntax`, `patina-theme`) ✅ (manual checks pending)
+- [x] **ADR 0004: highlighting** (`docs/adr/0004-highlighting.md`,
+      accepted): tree-sitter core with statically linked grammars and
+      incremental reparse on a worker thread; TextMate scopes as the
+      common token language, so Phase 2's TextMate grammars (for
+      extension languages) and semantic tokens reuse the same theme
+      engine; runtime-loaded grammars deferred to Phase 2
+- [x] Bundled grammars (crates.io, all MIT, nothing vendored): Rust, TOML,
+      JSON/JSONC, Markdown (+ inline), JavaScript/JSX, TypeScript/TSX,
+      Python, C, Go, YAML, shell (bash). Their own highlight and
+      injection queries; injections for code fences, Markdown inline
+      text and Rust macro token trees. Language registry with VS Code
+      language IDs, file names/extensions/`#!` detection,
+      `files.associations`, comment tokens; Change Language Mode
+      (Ctrl+K M), status bar language, `editorLangId`/`resourceLangId`
+- [x] Capture names → TextMate scopes (`patina_syntax::highlights`);
+      `TokenTheme` resolves VS Code-style selectors (prefix segments,
+      parent scopes, precedence; font styles); `SemanticTheme`
+      (`semanticTokenColors` + VS Code's standard fallbacks) ready for
+      LSP semantic tokens in M8. Verdigris got an original syntax palette
+      (AA on the editor background and current line, unit-tested)
+- [x] VS Code theme import (`patina_theme::vscode`): JSON/JSONC themes
+      with `include`, `colors` (mapped onto Patina tokens with Verdigris
+      fallbacks; table `COLOR_KEYS`, translucent backgrounds flattened),
+      `tokenColors`, `semanticHighlighting`, `semanticTokenColors`.
+      Themes live in `<config>/themes/*.json`; `Preferences: Import Color
+      Themes from VS Code` copies (includes merged) the themes contributed
+      by extensions in `~/.vscode-oss/extensions` and
+      `~/.vscode/extensions`; the theme picker lists them
+- Toolkit: colored text runs (`Scene::rich_text`, `TextSpan`, a rich-line
+  cache in `TextSystem`, colored rows shaped ahead on the worker with
+  `prefetch_rich`); `patina_text::TextEdits` (byte edits in tree-sitter's
+  shape)
+- Left for later: the M7 GUI benches (keystroke, scroll, startup, idle
+  with highlighting on); locals-based highlighting (parameters/variables by scope); the
+  `keyword.control` split for themes; HTML/CSS grammars (no bundled
+  grammar; regex/jsdoc/html injections are skipped); `.tmTheme` token
+  colors; VS Code's built-in themes (they ship with the VS Code app, not
+  in the extensions folder; see the questions in `docs/handoff.md`);
+  theme preview while choosing; language-specific settings
+  (`"[rust]": {…}`); folding and indentation from the tree
 
 #### M8: LSP (`patina-lsp`)
 - [ ] Client on `patina-rpc` with `lsp-types` (MIT): lifecycle, document

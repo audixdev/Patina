@@ -899,3 +899,103 @@ fn commands_with_vs_code_arguments() {
     assert!(h.wait_for(|h| h.active_editor().find_matches().len() == 1));
     assert!(h.shell.find.query.regex);
 }
+
+/// Colored text runs painted for the active editor: (text, color) pairs.
+fn painted_spans(h: &mut H) -> Vec<(String, patina_ui::theme::Color)> {
+    let scene = h.ui.paint(&mut MonoMeasure);
+    let mut out = Vec::new();
+    for t in scene.texts() {
+        for sp in &t.spans {
+            out.push((
+                t.text[sp.start as usize..sp.end as usize].to_owned(),
+                sp.color,
+            ));
+        }
+    }
+    out
+}
+
+#[test]
+fn languages_are_detected_and_highlighted() {
+    let mut h = H::new("lang");
+    h.open("b.rs");
+    assert_eq!(h.active_editor().language().id, "rust");
+    let lang = h.shell.ids.status_lang.unwrap();
+    assert_eq!(h.ui.widget::<Label>(lang).unwrap().text(), "Rust");
+    assert_eq!(h.active_editor().comment_prefix.as_deref(), Some("//"));
+    // The parse arrives through ShellMsg::Syntax; then `fn` is colored.
+    assert!(h.wait_for(|h| h.active_editor().syntax().is_some_and(|s| s.is_ready())));
+    let spans = painted_spans(&mut h);
+    let kw =
+        h.ui.theme()
+            .syntax
+            .tokens
+            .resolve(&["source.rust", "keyword"])
+            .foreground;
+    assert!(
+        spans.iter().any(|(t, c)| t == "fn" && Some(*c) == kw),
+        "{spans:?}"
+    );
+    // Typing re-highlights.
+    h.key("ctrl+end");
+    h.typ("struct S;");
+    assert!(h.wait_for(|h| h.active_editor().syntax().is_some_and(|s| s.is_current())));
+    let spans = painted_spans(&mut h);
+    assert!(spans.iter().any(|(t, _)| t == "struct"), "{spans:?}");
+
+    // Plain text has no syntax; Change Language Mode switches it.
+    h.open("a.txt");
+    assert_eq!(h.active_editor().language().id, "plaintext");
+    assert!(h.active_editor().syntax().is_none());
+    h.run("workbench.action.editor.changeLanguageMode");
+    assert!(matches!(
+        h.shell.palette,
+        Some((PaletteMode::Languages, _, _))
+    ));
+    h.typ("python");
+    h.key("enter");
+    assert_eq!(h.active_editor().language().id, "python");
+    assert!(h.active_editor().syntax().is_some());
+    let v = h.shell.active_view();
+    h.ui.set_focus(v, &mut MonoMeasure);
+    let c = h.shell.context(&h.ui);
+    assert_eq!(
+        c.get("editorLangId"),
+        Some(&crate::when::Value::Str("python".into()))
+    );
+}
+
+#[test]
+fn files_associations_and_imported_themes() {
+    let dir = tmp("assoc");
+    std::fs::create_dir_all(dir.join("config/themes")).unwrap();
+    std::fs::write(
+        dir.join("config/themes/ocean.json"),
+        r##"{ "name": "Ocean", "type": "light",
+             "colors": { "editor.background": "#f0f8ff" },
+             "tokenColors": [{ "scope": "keyword", "settings": { "foreground": "#aa0000" } }] }"##,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("config/settings.json"),
+        r#"{ "files.associations": { "*.txt": "shellscript" }, "workbench.colorTheme": "Ocean" }"#,
+    )
+    .unwrap();
+    let mut h = H::with(dir.clone(), config(&dir));
+    assert_eq!(h.ui.theme().name, "Ocean");
+    assert_eq!(
+        h.ui.theme().colors.editor_bg,
+        patina_ui::theme::Color::hex(0xf0f8ff)
+    );
+    h.open("a.txt");
+    assert_eq!(h.active_editor().language().id, "shellscript");
+    // The theme picker lists it.
+    h.run("workbench.action.selectTheme");
+    let Some((PaletteMode::Themes, rows, _)) = &h.shell.palette else {
+        panic!("theme picker open")
+    };
+    assert!(
+        rows.iter()
+            .any(|r| r.label == "Ocean" && r.detail == "current")
+    );
+}

@@ -50,6 +50,7 @@ use std::time::{Duration, Instant};
 
 mod files;
 mod find_bar;
+mod language;
 mod quick_open;
 mod search_view;
 
@@ -74,6 +75,8 @@ pub struct ShellConfig {
 
 pub enum ShellMsg {
     Dir(PathBuf, Result<Vec<Entry>, String>),
+    /// The syntax worker finished parsing this editor's text.
+    Syntax(WidgetId),
     Loaded {
         doc: u64,
         path: PathBuf,
@@ -151,6 +154,8 @@ struct Doc {
     /// The file's modification time when we last read or wrote it (the
     /// watcher skips our own saves).
     mtime: Option<std::time::SystemTime>,
+    /// Set by Change Language Mode (a language ID); detection otherwise.
+    language_override: Option<&'static str>,
 }
 
 fn doc_title(path: Option<&Path>, untitled: Option<usize>) -> String {
@@ -257,6 +262,8 @@ const MAX_GROUPS: usize = 8;
 enum PaletteMode {
     Commands,
     Themes,
+    /// Change Language Mode for the active editor.
+    Languages,
     /// VS Code user directories to import from.
     Import(Vec<PathBuf>),
     /// A path for Save As (the input is the path).
@@ -348,6 +355,7 @@ struct Ids {
     status_indent: Option<WidgetId>,
     status_encoding: Option<WidgetId>,
     status_eol: Option<WidgetId>,
+    status_lang: Option<WidgetId>,
     palette: Option<WidgetId>,
     palette_input: Option<WidgetId>,
     palette_list: Option<WidgetId>,
@@ -359,6 +367,8 @@ type Sender = std::sync::Arc<dyn Fn(ShellMsg) -> bool + Send + Sync>;
 
 pub struct Shell {
     config: ShellConfig,
+    /// The last theme loaded by name (theme files are parsed once).
+    theme_cache: std::cell::RefCell<Option<(String, Theme)>>,
     ids: Ids,
     proxy: Option<Sender>,
     settings: Settings,
@@ -432,27 +442,10 @@ fn grow(st: &mut taffy::Style) {
     st.min_size = zero_min();
 }
 
-/// Line comment prefix by file extension, until languages arrive (M7).
-fn comment_prefix(path: &Path) -> Option<String> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    let p = match ext.as_str() {
-        "rs" | "c" | "h" | "cc" | "cpp" | "hpp" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "go"
-        | "java" | "kt" | "swift" | "cs" | "dart" | "zig" | "jsonc" | "json" => "//",
-        "py" | "sh" | "bash" | "toml" | "yaml" | "yml" | "nix" | "rb" | "pl" | "r" => "#",
-        "lua" | "sql" | "hs" => "--",
-        _ => return None,
-    };
-    Some(p.into())
-}
-
-/// The Verdigris variant for a `workbench.colorTheme` value: imported VS
-/// Code names pick by their name until theme import (M7).
+/// The theme for a `workbench.colorTheme` value without a config
+/// directory (built-ins, else a Verdigris variant by name).
 pub fn theme_for(name: &str) -> Theme {
-    if name.to_lowercase().contains("light") {
-        Theme::verdigris_light()
-    } else {
-        Theme::verdigris_dark()
-    }
+    crate::themes::resolve(name, None).0
 }
 
 impl Shell {
@@ -493,6 +486,7 @@ impl Shell {
         let mut explorer = Explorer::new(config.folder.clone());
         explorer.hide_ignored = settings.bool("explorer.excludeGitIgnore");
         let mut s = Self {
+            theme_cache: Default::default(),
             config,
             ids: Ids::default(),
             proxy: None,
@@ -527,7 +521,19 @@ impl Shell {
 
     /// The theme the settings ask for (applied before the first frame).
     pub fn theme(&self) -> Theme {
-        let mut t = theme_for(self.settings.str("workbench.colorTheme"));
+        let name = self.settings.str("workbench.colorTheme");
+        let mut cache = self.theme_cache.borrow_mut();
+        let mut t = match &*cache {
+            Some((n, t)) if n == name => t.clone(),
+            _ => {
+                let (t, warning) = crate::themes::resolve(name, self.config.config_dir.as_deref());
+                if let Some(w) = warning {
+                    tracing::warn!("{w}");
+                }
+                *cache = Some((name.to_owned(), t.clone()));
+                t
+            }
+        };
         self.apply_font(&mut t);
         t
     }
@@ -780,6 +786,7 @@ impl Shell {
         self.ids.status_indent = item(ui, "");
         self.ids.status_encoding = item(ui, "");
         self.ids.status_eol = item(ui, "");
+        self.ids.status_lang = item(ui, "");
 
         // Command palette (hidden until opened).
         let palette = ui.add_to(
@@ -944,6 +951,12 @@ impl Shell {
                 ui.request_paint(d.view);
             }
         }
+        // `files.associations` may have changed.
+        for g in 0..self.groups.len() {
+            for i in 0..self.groups[g].docs.len() {
+                self.apply_language(ui, g, i);
+            }
+        }
         let n = self
             .settings
             .int("workbench.commandPalette.history")
@@ -958,6 +971,8 @@ impl Shell {
             return;
         };
         self.settings = Settings::load(&dir, self.config.folder.as_deref());
+        // Theme files may have changed too.
+        self.theme_cache.borrow_mut().take();
         let mut problems = self.settings.problems.clone();
         self.keymap = Keymap::defaults();
         if let Ok(text) = std::fs::read_to_string(settings::user_keybindings_path(&dir)) {
@@ -987,7 +1002,7 @@ impl Shell {
 
     // ----- documents and groups -----------------------------------------
 
-    fn new_view(&self, editor: Editor, label: &str, path: Option<&Path>) -> EditorView {
+    fn new_view(&self, editor: Editor, label: &str) -> EditorView {
         let mut v = EditorView::new(editor);
         v.builtin_keymap = false;
         v.set_indent(self.indent());
@@ -995,7 +1010,6 @@ impl Shell {
         v.selection_clipboard =
             self.settings.bool("editor.selectionClipboard") && cfg!(target_os = "linux");
         v.set_label(label);
-        v.comment_prefix = path.and_then(comment_prefix);
         v
     }
 
@@ -1011,7 +1025,7 @@ impl Shell {
     fn add_doc(&mut self, ui: &mut Ui, g: usize, nd: NewDoc, editor: Editor, focus: bool) -> u64 {
         let doc_id = self.next_id();
         let title = doc_title(nd.path.as_deref(), nd.untitled);
-        let view = self.new_view(editor, &title, nd.path.as_deref());
+        let view = self.new_view(editor, &title);
         let grp = &mut self.groups[g];
         let view = ui.add_to(grp.body, view);
         grp.docs.push(Doc {
@@ -1028,8 +1042,13 @@ impl Shell {
             shown_dirty: false,
             select_on_load: None,
             mtime: None,
+            language_override: None,
         });
         let i = grp.docs.len() - 1;
+        if !nd.loading {
+            // Loading files get theirs when the text (and a `#!` line) is in.
+            self.apply_language(ui, g, i);
+        }
         self.activate(ui, g, i, focus);
         doc_id
     }
@@ -1534,9 +1553,16 @@ impl Shell {
                 LineEnding::CrLf => "CRLF",
                 _ => "LF",
             };
-            Some((pos, indent, enc, eol.to_owned()))
+            Some((
+                pos,
+                indent,
+                enc,
+                eol.to_owned(),
+                v.language().name.to_owned(),
+            ))
         });
-        let (pos, indent, enc, eol) = info.unwrap_or_default();
+        let (pos, indent, enc, eol, lang) = info.unwrap_or_default();
+        set(ui, self.ids.status_lang, lang);
         set(ui, self.ids.status_pos, pos);
         set(ui, self.ids.status_indent, indent);
         set(ui, self.ids.status_encoding, enc);
@@ -1670,6 +1696,7 @@ impl Shell {
         let (placeholder, text) = match &mode {
             PaletteMode::Commands => ("Type the name of a command".to_owned(), String::new()),
             PaletteMode::Themes => ("Select Color Theme".to_owned(), String::new()),
+            PaletteMode::Languages => ("Select Language Mode".to_owned(), String::new()),
             PaletteMode::Import(_) => ("Import from".to_owned(), String::new()),
             PaletteMode::Files => (
                 "Search files by name (append :line to go to a line, or type : alone)".to_owned(),
@@ -1754,6 +1781,7 @@ impl Shell {
             .unwrap_or_default();
         let file_rows = match &self.palette {
             Some((PaletteMode::Files, _, _)) => Some(self.quick_rows(ui, &query)),
+            Some((PaletteMode::Languages, _, _)) => Some(self.language_rows(ui, &query)),
             _ => None,
         };
         let Some((mode, rows, _)) = &mut self.palette else {
@@ -1789,22 +1817,25 @@ impl Shell {
                     },
                 )
                 .collect(),
-            PaletteMode::Themes => ["Verdigris Dark", "Verdigris Light"]
-                .iter()
-                .filter_map(|n| {
-                    let m = crate::fuzzy::fuzzy_match(&query, n)?;
+            PaletteMode::Themes => crate::themes::list(self.config.config_dir.as_deref())
+                .into_iter()
+                .filter_map(|t| {
+                    let m = crate::fuzzy::fuzzy_match(&query, &t.label)?;
                     Some(Row {
-                        id: (*n).into(),
-                        label: (*n).into(),
-                        detail: if theme_for(&theme_name).name == theme_for(n).name {
+                        detail: if t.label.eq_ignore_ascii_case(&theme_name) {
                             "current".into()
+                        } else if t.path.is_some() {
+                            "imported".into()
                         } else {
                             String::new()
                         },
+                        id: t.label.clone(),
+                        label: t.label,
                         positions: m.positions,
                     })
                 })
                 .collect(),
+            PaletteMode::Languages => file_rows.unwrap_or_default(),
             PaletteMode::Import(dirs) => dirs
                 .iter()
                 .map(|d| Row {
@@ -1912,10 +1943,8 @@ impl Shell {
                 d.untitled = None;
                 let title = d.title();
                 let view = d.view;
-                ui.update::<EditorView, _>(view, |v| {
-                    v.set_label(title);
-                    v.comment_prefix = comment_prefix(&path);
-                });
+                ui.update::<EditorView, _>(view, |v| v.set_label(title));
+                self.apply_language(ui, g, i);
                 self.save_doc(ui, g, i);
                 self.refresh_tabs(ui);
             }
@@ -1931,6 +1960,7 @@ impl Shell {
                 self.run(ui, &row.id, None);
             }
             PaletteMode::Themes => self.set_theme_setting(ui, &row.id),
+            PaletteMode::Languages => self.set_language_mode(ui, &row.id),
             PaletteMode::Import(_) => self.import_from(ui, &PathBuf::from(&row.id)),
             PaletteMode::Files => self.quick_accept(ui, &row, &query),
             PaletteMode::SaveAs(_)
@@ -2317,6 +2347,12 @@ impl Shell {
                 self.new_untitled(ui, &text);
             }
             "workbench.action.selectTheme" => self.open_palette(ui, PaletteMode::Themes),
+            "workbench.action.editor.changeLanguageMode" => {
+                if self.active_doc().is_some() {
+                    self.open_palette(ui, PaletteMode::Languages);
+                }
+            }
+            "patina.importColorThemes" => self.import_color_themes(ui),
             "workbench.action.toggleLightDarkThemes" => {
                 let next = if ui.theme().kind == patina_ui::theme::ThemeKind::Dark {
                     "Verdigris Light"
@@ -2516,6 +2552,8 @@ impl Shell {
                     c.set("editorHasMultipleSelections", sels.len() > 1);
                     c.set("editorHasSelection", sels.iter().any(|s| !s.is_empty()));
                     c.set("activeEditorIsDirty", v.editor().is_modified());
+                    c.set("editorLangId", v.language().id);
+                    c.set("resourceLangId", v.language().id);
                 }
                 if let Some(p) = &d.path {
                     if let Some(n) = p.file_name() {
@@ -2880,6 +2918,13 @@ impl App for Shell {
 
     fn message(&mut self, ui: &mut Ui, msg: ShellMsg) {
         match msg {
+            ShellMsg::Syntax(view) => {
+                if ui.widget::<EditorView>(view).is_some() {
+                    ui.update_paint::<EditorView, _>(view, |v| {
+                        v.poll_syntax();
+                    });
+                }
+            }
             ShellMsg::Files { index, took } => self.files_listed(ui, index, took),
             ShellMsg::FsChanged(c) => self.fs_changed(ui, c),
             ShellMsg::Reloaded { doc, result } => self.reloaded(ui, doc, result),
@@ -2932,6 +2977,7 @@ impl App for Shell {
                         let indent = self.indent();
                         editor.indent = indent;
                         ui.update::<EditorView, _>(view, |v| v.set_editor(editor));
+                        self.apply_language(ui, g, i);
                         let d = &mut self.groups[g].docs[i];
                         d.mtime = mtime_of(&path);
                         d.encoding = encoding;

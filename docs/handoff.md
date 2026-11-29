@@ -1,6 +1,150 @@
 # Handoff: project state for the next session
 
-## Latest session summary (2026-11-29, M6: workspace)
+## Latest session summary (2026-11-29, M7: syntax and themes)
+
+**M7 is implemented (ADR 0004 accepted); the GUI benches
+and manual checks were not run.** All uncommitted, on top of `74bf467`
+(M6 is committed). fmt, clippy `-D warnings`, `cargo test --workspace`
+(all pass; `patina-text` at `PROPTEST_CASES=4096`) and `cargo deny check`
+pass. Midway through the session the desktop was in use, so after two
+early screenshots (Rust and Markdown highlighting in the real window,
+both fine) **no windows were opened**: no `--bench-type`, no startup or
+idle runs. Everything after that was measured headless.
+
+### Done
+- **ADR 0004** (`docs/adr/0004-highlighting.md`, accepted): tree-sitter
+  core, statically linked grammars, TextMate scopes as the common token
+  language (themes, Phase 2 TextMate grammars, LSP semantic tokens),
+  worker-thread parsing; runtime grammar loading deferred to Phase 2.
+- **`patina-syntax`** (was empty): language registry (`languages.rs`: VS
+  Code IDs, extensions, file names, `#!`, `files.associations` globs,
+  comment tokens, root scopes); 12 bundled grammars from crates.io (Rust,
+  TOML, JSON/JSONC, Markdown + inline, JS/JSX, TS/TSX, Python, C, Go,
+  YAML, bash; all MIT, their own queries); capture → TextMate scope table
+  (`highlights.rs`); the worker (`worker.rs`: merged jobs, cancellation,
+  incremental reparse, injections with reuse and changed-range queries);
+  `Syntax` (UI side: edits trees at once, adopts parses, queries visible
+  lines). Benches in `benches/highlight.rs`.
+- **`patina-theme`**: `tokens.rs` (`TokenTheme`: VS Code selector matching
+  and precedence, font styles; `SemanticTheme`: `semanticTokenColors`
+  plus VS Code's standard fallbacks, ready for M8); `vscode.rs` (theme
+  import: `colors` mapped via `COLOR_KEYS` with Verdigris fallbacks,
+  `tokenColors`, `semanticHighlighting`, `semanticTokenColors`,
+  `include`, `flatten`); Verdigris syntax palettes (dark and light, AA
+  tested). `Theme::name` is now a `String`; `Theme::syntax` is an `Arc`.
+- **`patina-text`**: `TextEdits` / `TextEdit` / `BytePoint` (byte edits in
+  tree-sitter's shape) next to the line-edit log.
+- **`patina-ui`**: colored text runs (`TextSpan`, `Scene::rich_text`, a
+  rich-line cache in `TextSystem`; bold via weight +300, italic);
+  the shaping worker also shapes colored rows ahead
+  (`TextMeasure::prefetch_rich`).
+  Shaping bench in `benches/shaping.rs`.
+- **`patina-editor`**: `EditorView::set_language` / `language` /
+  `syntax` / `poll_syntax` / `wait_syntax`; edits go to the syntax in
+  `prepare`; paint maps highlight spans onto display rows (tabs, wraps,
+  IME pre-edit) and caches resolved styles per theme.
+- **Workbench**: language per document (detected after load, kept on
+  rename/Save As, `files.associations` re-applied on settings reload),
+  `ShellMsg::Syntax` wake-ups, status bar language, `editorLangId` /
+  `resourceLangId`, Change Language Mode (Ctrl+K M, with Auto Detect);
+  `themes.rs`: themes in `<config>/themes/*.json`, the picker lists them,
+  `workbench.colorTheme` resolves imported themes by name (cached),
+  `Preferences: Import Color Themes from VS Code` (copies themes
+  contributed by extensions in `~/.vscode-oss/extensions` and
+  `~/.vscode/extensions`, includes merged). The comment-prefix table
+  moved into the language registry.
+- Docs: ADR 0004, `docs/perf.md` "M7", roadmap M7, design notes (syntax
+  palette, theme import mapping), manual-test rows "Syntax and themes
+  (M7)", CLAUDE.md (ADR list, syntax pitfall, bench commands, themes
+  folder).
+
+### Measurements (machine A, headless, `docs/perf.md` "M7")
+- UI thread per keystroke, 12k-line Rust file: **0.19 ms** (tree edits +
+  highlight query for 60 lines). Scrolling to a new page: 0.16 ms query.
+- Worker: incremental reparse **0.35 ms** after one keystroke (was
+  21–30 ms before reusing injections and querying only changed ranges);
+  full parse on open 110 ms; query compilation 6–26 ms per language on
+  first use.
+- Shaping one 70-char line: 150 µs plain, 177 µs with 12 colored spans.
+  Rows ahead are now shaped *with their colors* on the shaping worker
+  (`prefetch_rich`), so scrolling keeps M4's prefetching.
+- Stripped binary 29.6 MiB; grammars ~7.6 MiB of it (estimate from rlib
+  sizes).
+- **Not re-measured:** keystroke → GPU p99, startup, idle RSS/CPU with
+  highlighting on. The budgets are not re-confirmed for M7. Commands:
+  `scripts/bench-startup.sh -n 20 -- target/release/patina
+  --startup-report $PWD/crates/patina-workbench/src/shell.rs` and
+  `target/release/patina --bench-type 1000 <10k-line .rs file>`.
+
+### Assumptions made (proposed defaults taken)
+- ADR 0004 as written (option 3). Grammars statically linked; nothing
+  vendored, so nothing added to `THIRD_PARTY_NOTICES` (the crates are
+  covered by `cargo deny` and the M10 license bundle).
+- Bundled set is exactly the roadmap's list; JSONC uses the JSON grammar
+  (it accepts comments). No HTML/CSS grammar: their injections (and
+  regex/jsdoc) are skipped.
+- Same-node precedence: the later query pattern wins, inner nodes over
+  outer (tree-sitter-highlight's and Neovim's behaviour). Injections
+  exclude only *named* children (Neovim's rule; Markdown needs it).
+- Limits: no parsing above 10 MB; no highlighting when the visible lines
+  span > 1 MB; injections ≤ 3 deep, ≤ 4,000 per document; > 64 edits in
+  one batch → plain text until the reparse (multi-cursor typing).
+- Imported themes change colors only (Patina's spacing, radii, fonts and
+  icons stay). Missing VS Code keys fall back to Verdigris of the same
+  kind. Semantic highlighting is off unless the theme sets
+  `semanticHighlighting: true` (VS Code's default for themes).
+- Theme files live in `<config>/themes/`; the import writes one
+  standalone file per theme (`<label-slug>.json`), replacing earlier
+  copies. Unknown `workbench.colorTheme` names still fall back to dark or
+  light Verdigris by name (no error), so imported VS Code settings work.
+- Verdigris syntax colors: AA on the editor background and current line,
+  3:1 on the selection (the test's threshold for the selection is lower
+  than for text; flag if you want AA there too).
+- JSON gets `//` as its line comment (as VS Code's JSON configuration).
+- Highlights are queried for the visible rows plus one page ahead (for
+  prefetching colored rows): 0.16 ms more per keystroke on a cache miss
+  than querying only the visible rows (estimate from `screen_query`).
+
+### Questions for you
+1. ~~Sign off ADR 0004~~: accepted 2026-11-29.
+2. VS Code's **built-in themes** (Default Dark Modern, etc.) ship inside
+   the VS Code/VSCodium app (`resources/app/extensions/theme-*`), not in
+   the user's extensions folder, so the import does not see them. They
+   are MIT (microsoft/vscode). Import them from the app folder too when
+   found? (We would not bundle them.)
+3. Binary size: grammars add ~7.6 MiB (TypeScript/TSX alone 2.7 MiB).
+   Acceptable, or should rarely used grammars become optional features
+   (or wait for runtime loading)?
+4. Please run the M7 GUI benches and the "Syntax and themes (M7)" rows
+   of `docs/manual-tests.md`; also still open: M4–M6 manual rows.
+5. Still open from M6: Lucide icons for the find bar, conflicts on save
+   for externally changed files, Quick Open on a worker.
+
+### Suggested commit split
+1. `patina-text: byte edit log for syntax trees`: `crates/patina-text/`.
+2. `patina-theme: token colors, semantic token rules, VS Code theme
+   import, Verdigris syntax palettes`: `crates/patina-theme/`.
+3. `patina-ui: colored text runs`: `crates/patina-ui/` (incl.
+   `benches/shaping.rs`).
+4. `patina-syntax: languages, tree-sitter grammars, worker, highlights;
+   ADR 0004`: `crates/patina-syntax/`, `docs/adr/0004-highlighting.md`,
+   `Cargo.toml`, `Cargo.lock`.
+5. `Syntax highlighting and color themes in the editor and workbench
+   (M7)`: `crates/patina-editor/`, `crates/patina-workbench/`,
+   `CLAUDE.md`, the rest of `docs/`.
+
+(Order 1 → 5. `Cargo.lock` changes for both commit 2 (`patina-theme`
+now uses `jsonc-parser`/`serde_json`) and commit 4 (tree-sitter); put
+`Cargo.lock` and the root `Cargo.toml` in commit 2 if every commit must
+build on its own, otherwise in 4.)
+
+Next: the GUI measurements and manual rows above, then M8 (LSP; the
+semantic token theme side is ready).
+
+---
+
+## Previous session summary (2026-11-29, M6: workspace)
+
 
 **M6 is implemented; the manual checks are not run.** All uncommitted, on
 top of `090205d` (M5 is committed). fmt, clippy `-D warnings`,
@@ -308,12 +452,12 @@ Updated 2026-11-28, after milestone M3. Read this first, then `CLAUDE.md`
 (the rules), then `docs/roadmap.md` (the detailed task list). Update this
 file when it goes stale.
 
-## Where we are: M1–M6 are done (M4–M6 manual checks pending), the work left in Phase 1 is M7–M10
+## Where we are: M1–M7 are done (M4–M7 manual checks pending), the work left in Phase 1 is M8–M10
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0: spikes | UI spike, extension host spike, ADRs 0001/0002 | ✅ Done |
-| 1: usable editor | A native editor good enough to develop Patina in for a day | **M1–M6 done. Next: M7. Remaining: M7–M10** |
+| 1: usable editor | A native editor good enough to develop Patina in for a day | **M1–M7 done. Next: M8. Remaining: M8–M10** |
 | 2: extension compatibility | `vscode.*` API, Open VSX installs, top-30 extensions, webviews, TextMate grammars | Not started |
 | 3: breadth | DAP UI, git UI, tasks, remote dev, settings UI | Not started |
 

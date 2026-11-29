@@ -22,6 +22,15 @@ for every number.
 | Open + scroll 100 MB file | no freeze | Load 173 ms off the UI thread; window shown first. Worst-case page-jump scroll p99 7.8 ms/frame | Met for the spike |
 | Lazy extension host | starts only on activation | Verified: no process until the first command; 28–30 ms to ready | Met |
 
+M7 update: syntax highlighting adds **0.19 ms** of UI-thread work per
+keystroke in a 12k-line Rust file (tree edits + highlight query over the
+visible 60 lines, headless criterion bench; the editor also queries the
+page ahead for prefetching, est. +0.16 ms); the worker's incremental
+reparse is 0.35 ms. The end-to-end keystroke → GPU bench
+(`--bench-type`) and startup/idle were **not re-run** this milestone
+(the desktop was in use; no windows were opened): budgets are not
+re-confirmed for M7 until those runs. See "M7: syntax and themes".
+
 M6 update: file watching, `.gitignore` handling, Quick Open, find and
 search keep startup at 84 ms p50 with a folder (**met**), idle at 0 CPU
 ticks and RSS 127 MiB (**met**). Keystroke → GPU done p99 2.6 ms
@@ -45,6 +54,57 @@ Linux default (decision D5)**, cold start to first presented frame 81 ms
 p50 (**met**; Vulkan, now only a fallback, 198 ms); idle RSS 127–129 MiB
 (met), idle CPU 0 ticks in 10 s. Details in "M3: the `patina` binary opens
 a window".
+
+## M7: syntax and themes (2026-11-29)
+
+Machine A, uncommitted working tree on `74bf467`, release profile,
+criterion median estimates (`--warm-up-time 1 --measurement-time 3–4`).
+**Headless only**: no GUI benches were run (the maintainer's desktop was
+in use), so startup, idle and keystroke → GPU numbers are from M6 and
+are not re-confirmed with highlighting on.
+
+### Highlighting (`cargo bench -p patina-syntax --bench highlight`)
+
+Test file: Patina's `shell.rs` + `view.rs` + `ui.rs`, repeated to 12,191
+lines of Rust (125 injected layers: macro token trees).
+
+| Step | Thread | Time |
+|---|---|---|
+| Keystroke: edit the trees, query highlights for 60 visible lines | UI | **0.19 ms** |
+| Query 60 lines, unchanged tree (scrolling to a new page) | UI | 0.16 ms |
+| Incremental reparse after one keystroke, until the trees are adopted | worker | **0.35 ms** (was 21–30 ms before injection reuse and changed-range injection queries) |
+| Full parse on open (with 125 injections) | worker | 110 ms (82 ms for the first parse in the run) |
+| Compile highlight + injection queries, first file of a language | worker | Rust 26 ms, Markdown 7 ms, Markdown inline 6 ms, Bash 13 ms (debug log of a release run) |
+
+The UI thread never parses: until the first parse arrives (one or two
+frames after a file opens) the text is plain. Batches of more than 64
+edits (thousands of carets) skip tree editing on the UI thread: plain
+text until the reparse lands.
+
+### Shaping colored lines (`cargo bench -p patina-ui --bench shaping`)
+
+One 70-char Rust line, system monospace (needs fonts, no GPU), a new
+text every iteration:
+
+| Line | Time |
+|---|---|
+| Plain | 150 µs |
+| 12 colored spans, 2 italic | 177 µs (+18 %) |
+
+So a page of ~50 new colored rows would cost ~9 ms if shaped on the UI
+thread. They are not: rows ahead in the scroll direction are hinted
+*with their colors* to the shaping worker (`TextMeasure::prefetch_rich`;
+highlights are queried for the visible rows plus the page ahead in one
+query), as plain rows were since M4. The page-jump scroll bench on a
+highlighted file was not run (no windows this session).
+
+### Build footprint
+
+Stripped release binary: 29.6 MiB. The 12 grammar crates' code + data
+(parse tables) total ~7.6 MiB (`size` of their rlibs; TypeScript + TSX
+2.7 MiB, Bash 1.3 MiB, Rust 1.1 MiB). Not compared against an M6 build
+of the same toolchain (that would have meant a second full release
+build on a desktop in use).
 
 ## M6: the workspace (2026-11-29)
 

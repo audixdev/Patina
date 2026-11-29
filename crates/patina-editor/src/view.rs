@@ -2,6 +2,7 @@
 
 use crate::command::{Command, Move, default_binding};
 use crate::layout::{LineLayout, MAX_WRAP_BYTES, WrapMap};
+use patina_syntax::{HighlightId, Language, Notify, Syntax};
 use patina_text::{Editor, Selection, Selections};
 use patina_ui::event::{Event, ImeEvent, Modifiers, PointerButton, ScrollPhase};
 use patina_ui::geom::{Point, Rect};
@@ -136,6 +137,53 @@ pub struct EditorView {
     /// Find matches to highlight (sorted char ranges) and the current one.
     find_matches: Vec<std::ops::Range<usize>>,
     find_current: Option<usize>,
+    /// The document's language (comments, highlighting, `editorLangId`).
+    language: &'static Language,
+    /// Wakes the UI thread when the syntax worker finished a parse.
+    notify: Option<Notify>,
+    syntax: Option<Syntax>,
+    /// Highlights of the last painted lines, per syntax generation.
+    hl_cache: Option<HlCache>,
+    /// Resolved styles per (root scope, highlight) for one theme.
+    styles: StyleCache,
+}
+
+struct HlCache {
+    generation: u64,
+    lines: std::ops::Range<usize>,
+    spans: Vec<Vec<patina_syntax::Span>>,
+}
+
+/// A highlight's resolved color and font flags; `None` = plain text.
+type Resolved = Option<(patina_ui::theme::Color, bool, bool)>;
+
+#[derive(Default)]
+struct StyleCache {
+    theme: Option<std::sync::Arc<patina_ui::theme::SyntaxTheme>>,
+    map: std::collections::HashMap<(&'static str, HighlightId), Resolved>,
+}
+
+impl StyleCache {
+    fn get(&mut self, theme: &Theme, root: &'static str, h: HighlightId) -> Resolved {
+        if !self
+            .theme
+            .as_ref()
+            .is_some_and(|t| std::sync::Arc::ptr_eq(t, &theme.syntax))
+        {
+            self.theme = Some(theme.syntax.clone());
+            self.map.clear();
+        }
+        *self.map.entry((root, h)).or_insert_with(|| {
+            let st = theme.syntax.tokens.resolve(&[root, h.scope()]);
+            let font = st.font_style.unwrap_or_default();
+            let color = st.foreground.unwrap_or(theme.colors.text);
+            (color != theme.colors.text || font.bold || font.italic).then_some((
+                color,
+                font.bold,
+                font.italic,
+            ))
+        })
+    }
 }
 
 impl EditorView {
@@ -162,7 +210,94 @@ impl EditorView {
             prefetched: 0,
             find_matches: Vec::new(),
             find_current: None,
+            language: &patina_syntax::languages::PLAIN_TEXT,
+            notify: None,
+            syntax: None,
+            hl_cache: None,
+            styles: StyleCache::default(),
         }
+    }
+
+    /// Sets the language and starts highlighting with it (if it has a
+    /// grammar). `notify` is called from the syntax thread when a parse is
+    /// ready; the owner then calls [`EditorView::poll_syntax`] (or just
+    /// repaints: painting polls too).
+    pub fn set_language(&mut self, language: &'static Language, notify: Notify) {
+        self.comment_prefix = language.line_comment.map(str::to_owned);
+        if std::ptr::eq(language, self.language) && self.syntax.is_some() {
+            return;
+        }
+        self.language = language;
+        self.notify = Some(notify);
+        self.restart_syntax();
+    }
+
+    pub fn language(&self) -> &'static Language {
+        self.language
+    }
+
+    pub fn syntax(&self) -> Option<&Syntax> {
+        self.syntax.as_ref()
+    }
+
+    fn restart_syntax(&mut self) {
+        self.editor.take_text_edits();
+        self.hl_cache = None;
+        self.syntax = self
+            .notify
+            .clone()
+            .and_then(|n| Syntax::new(self.language, self.editor.buffer().rope(), n));
+    }
+
+    /// Adopts a finished parse. True when the highlights changed.
+    pub fn poll_syntax(&mut self) -> bool {
+        self.syntax.as_mut().is_some_and(Syntax::poll)
+    }
+
+    /// Blocks until the syntax worker parsed the current text (tests,
+    /// benches). False on timeout or without a grammar.
+    pub fn wait_syntax(&mut self, timeout: std::time::Duration) -> bool {
+        let edits = self.editor.take_text_edits();
+        let rope = self.editor.buffer().rope().clone();
+        match self.syntax.as_mut() {
+            Some(s) => {
+                s.edit(edits, &rope);
+                s.wait(timeout)
+            }
+            None => false,
+        }
+    }
+
+    /// Hands buffer edits to the syntax (cheap; parsing is on the worker).
+    fn sync_syntax(&mut self) {
+        let edits = self.editor.take_text_edits();
+        if let Some(s) = self.syntax.as_mut() {
+            s.edit(edits, self.editor.buffer().rope());
+        }
+    }
+
+    /// Highlight spans for `lines`, cached until the syntax changes.
+    fn highlights(&mut self, lines: std::ops::Range<usize>) -> Option<&[Vec<patina_syntax::Span>]> {
+        let s = self.syntax.as_mut()?;
+        s.poll();
+        if !s.is_ready() {
+            return None;
+        }
+        let g = s.generation();
+        let fresh = self.hl_cache.as_ref().is_some_and(|c| {
+            c.generation == g && c.lines.start <= lines.start && c.lines.end >= lines.end
+        });
+        if !fresh {
+            let spans = s.highlight_lines(self.editor.buffer().rope(), lines.clone());
+            self.hl_cache = Some(HlCache {
+                generation: g,
+                lines: lines.clone(),
+                spans,
+            });
+        }
+        let c = self.hl_cache.as_ref()?;
+        let from = lines.start - c.lines.start;
+        Some(&c.spans[from..from + lines.len()])
     }
 
     /// Highlights find matches (sorted, non-overlapping char ranges);
@@ -198,6 +333,7 @@ impl EditorView {
     pub fn set_editor(&mut self, editor: Editor) {
         self.editor = editor;
         self.editor.take_line_edits();
+        self.restart_syntax();
         self.wrap = WrapMap::default();
         self.sy.scroll_to(0.0);
         self.sx.scroll_to(0.0);
@@ -295,6 +431,7 @@ impl EditorView {
         self.m = m;
 
         let edits = self.editor.take_line_edits();
+        self.sync_syntax();
         let tab = self.tab();
         let want = if self.wrap_on && self.editor.buffer().len_bytes() <= MAX_WRAP_BYTES {
             ((m.text_w - CARET_W) / m.char_w).floor().max(1.0) as usize
@@ -879,7 +1016,9 @@ impl EditorView {
 
     /// Display texts of the rows just past the viewport in the scroll
     /// direction (a page), for shaping ahead.
-    fn rows_ahead(&self, rows: &[Row]) -> Vec<String> {
+    /// The rows after (or, scrolling up, before) the visible ones, one
+    /// page of them: (line, row within the line, the line's layout).
+    fn rows_ahead(&self, rows: &[Row]) -> Vec<(usize, usize, std::rc::Rc<LineLayout>)> {
         let lines = self.editor.buffer().len_lines();
         let n = rows.len();
         let mut out = Vec::with_capacity(n * 2);
@@ -890,9 +1029,9 @@ impl EditorView {
             let mut line = last.line;
             let mut skip = last.sub + 1;
             while out.len() < n && line < lines {
-                let l = self.layout_line(line);
+                let l = std::rc::Rc::new(self.layout_line(line));
                 for r in skip..l.row_count() {
-                    out.push(l.row_text(r).to_owned());
+                    out.push((line, r, l.clone()));
                 }
                 skip = 0;
                 line += 1;
@@ -901,9 +1040,9 @@ impl EditorView {
             let mut line = first.line;
             let mut upto = first.sub;
             loop {
-                let l = self.layout_line(line);
+                let l = std::rc::Rc::new(self.layout_line(line));
                 for r in (0..upto.min(l.row_count())).rev() {
-                    out.push(l.row_text(r).to_owned());
+                    out.push((line, r, l.clone()));
                 }
                 if out.len() >= n || line == 0 {
                     break;
@@ -916,7 +1055,13 @@ impl EditorView {
         out
     }
 
-    fn paint_rows(&mut self, cx: &mut PaintCx, rows: &[Row], layouts: &[(usize, LineLayout)]) {
+    fn paint_rows(
+        &mut self,
+        cx: &mut PaintCx,
+        rows: &[Row],
+        layouts: &[(usize, LineLayout)],
+        hl: Option<&(usize, Vec<Vec<patina_syntax::Span>>)>,
+    ) {
         let r = cx.rect();
         let theme = cx.theme().clone();
         let c = &theme.colors;
@@ -1057,13 +1202,32 @@ impl EditorView {
                 scene.set_clip(prev);
             }
 
-            // Text.
+            // Text, colored by the syntax highlights of this row.
+            let spans = match hl {
+                Some((first_line, lines)) => match lines.get(row.line - first_line) {
+                    Some(line_spans) => row_spans(
+                        &mut self.styles,
+                        &theme,
+                        line_spans,
+                        l,
+                        row.sub,
+                        pre_range.as_ref().map(|r| (r.start, r.len())),
+                    ),
+                    None => Vec::new(),
+                },
+                None => Vec::new(),
+            };
             let w = cx.text().width(&shown, &m.style);
             self.max_row_w = self.max_row_w.max(w);
             {
                 let scene = cx.scene();
                 let prev = scene.push_clip(text_area);
-                scene.text(Point::new(text_left, scene_y), &shown, m.style, c.text, w);
+                let at = Point::new(text_left, scene_y);
+                if spans.is_empty() {
+                    scene.text(at, &shown, m.style, c.text, w);
+                } else {
+                    scene.rich_text(at, &shown, m.style, c.text, w, spans);
+                }
                 scene.set_clip(prev);
             }
             if let Some(pr) = &pre_range {
@@ -1359,12 +1523,37 @@ impl Widget for EditorView {
             scene.fill(Rect::new(r.x, r.y, self.m.gutter_w, r.h), c.gutter_bg);
         }
         let (rows, layouts) = self.visible_rows(r);
-        self.paint_rows(cx, &rows, &layouts);
-        // Shape the next page in the scroll direction off the UI thread.
+        // The next page in the scroll direction, shaped off the UI thread
+        // (with its colors, so highlights are queried for it too).
         let ahead = self.rows_ahead(&rows);
+        let hl = match (rows.first(), rows.last()) {
+            (Some(a), Some(z)) => {
+                let mut lines = a.line..z.line + 1;
+                for (line, _, _) in &ahead {
+                    lines.start = lines.start.min(*line);
+                    lines.end = lines.end.max(line + 1);
+                }
+                let start = lines.start;
+                self.highlights(lines).map(|h| (start, h.to_vec()))
+            }
+            _ => None,
+        };
+        self.paint_rows(cx, &rows, &layouts, hl.as_ref());
         self.prefetched = ahead.len();
         if !ahead.is_empty() {
-            cx.text().prefetch(&ahead, &self.m.style);
+            let theme = cx.theme().clone();
+            let lines: Vec<(String, Vec<patina_ui::TextSpan>)> = ahead
+                .iter()
+                .map(|(line, sub, l)| {
+                    let spans = hl
+                        .as_ref()
+                        .and_then(|(first, h)| h.get(line - first))
+                        .map(|ls| row_spans(&mut self.styles, &theme, ls, l, *sub, None))
+                        .unwrap_or_default();
+                    (l.row_text(*sub).to_owned(), spans)
+                })
+                .collect();
+            cx.text().prefetch_rich(&lines, &self.m.style);
         }
         // The row width may have grown while painting.
         if !self.wrap.is_on() {
@@ -1388,6 +1577,46 @@ impl Widget for EditorView {
     fn accessibility(&self, cx: &mut A11yCx) {
         crate::a11y::build(self, cx);
     }
+}
+
+/// The colored runs of display row `sub` of a line: highlight spans (char
+/// columns of the line) as byte ranges of the row's text, shifted past an
+/// IME pre-edit inserted at byte `pre.0` (`pre.1` bytes long).
+fn row_spans(
+    styles: &mut StyleCache,
+    theme: &Theme,
+    line_spans: &[patina_syntax::Span],
+    l: &LineLayout,
+    sub: usize,
+    pre: Option<(usize, usize)>,
+) -> Vec<patina_ui::TextSpan> {
+    let rc = l.row_chars(sub);
+    let shift = |b: usize, end: bool| match pre {
+        Some((at, n)) if b > at || (b == at && !end) => b + n,
+        _ => b,
+    };
+    let mut out = Vec::new();
+    for sp in line_spans {
+        let (a, z) = (sp.start as usize, sp.end as usize);
+        if z <= rc.start || a >= rc.end {
+            continue;
+        }
+        let Some((color, bold, italic)) = styles.get(theme, sp.root, sp.highlight) else {
+            continue;
+        };
+        let ba = shift(l.byte_in_row(sub, a), false);
+        let bz = shift(l.byte_in_row(sub, z), true);
+        if ba < bz {
+            out.push(patina_ui::TextSpan {
+                start: ba as u32,
+                end: bz as u32,
+                color,
+                bold,
+                italic,
+            });
+        }
+    }
+    out
 }
 
 use patina_ui::accesskit;

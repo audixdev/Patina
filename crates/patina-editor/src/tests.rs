@@ -519,6 +519,8 @@ fn find_matches_are_painted_and_occurrence_commands_run() {
 struct Recorder {
     inner: MonoMeasure,
     prefetched: Vec<String>,
+    /// Rows hinted with colored spans.
+    colored: usize,
 }
 
 impl TextMeasure for Recorder {
@@ -533,6 +535,10 @@ impl TextMeasure for Recorder {
     }
     fn prefetch(&mut self, lines: &[String], _style: &TextStyle) {
         self.prefetched.extend_from_slice(lines);
+    }
+    fn prefetch_rich(&mut self, lines: &[(String, Vec<patina_ui::TextSpan>)], _style: &TextStyle) {
+        self.prefetched.extend(lines.iter().map(|(t, _)| t.clone()));
+        self.colored += lines.iter().filter(|(_, s)| !s.is_empty()).count();
     }
 }
 
@@ -663,4 +669,26 @@ fn a11y_set_selection_moves_the_caret() {
     };
     t.ui.a11y_action(&req, &mut t.m);
     assert_eq!(t.sels(), vec![(1, 9)]);
+}
+
+#[test]
+fn rows_ahead_are_prefetched_with_their_colors() {
+    let text: String = (0..100).map(|i| format!("fn f{i}() {{}}\n")).collect();
+    let mut t = T::new(&text);
+    let lang = patina_syntax::languages::detect(Some(std::path::Path::new("a.rs")), "", &[]);
+    t.ui.update::<EditorView, _>(t.id, |v| v.set_language(lang, std::sync::Arc::new(|| {})));
+    let mut ok = false;
+    t.ui.update::<EditorView, _>(t.id, |v| {
+        ok = v.wait_syntax(std::time::Duration::from_secs(20))
+    });
+    assert!(ok);
+    let mut r = Recorder::default();
+    t.ui.request_paint(t.id);
+    t.ui.paint(&mut r);
+    assert!(!r.prefetched.is_empty());
+    assert_eq!(
+        r.colored,
+        r.prefetched.len(),
+        "every row ahead has its keyword colored"
+    );
 }
