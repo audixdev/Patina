@@ -37,10 +37,7 @@ pub fn path_to_uri(path: &Path) -> Uri {
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     // Skip an authority ("localhost" or empty).
-    let rest = match rest.find('/') {
-        Some(i) => &rest[i..],
-        None => return None,
-    };
+    let rest = &rest[rest.find('/')?..];
     let rest = rest.split(['?', '#']).next().unwrap_or(rest);
     let bytes = rest.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
