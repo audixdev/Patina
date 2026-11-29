@@ -51,6 +51,14 @@ tracing = "0.1"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "registry", "ansi"] }
 etcetera = "0.11"
+# Workspace walking with .gitignore: Unlicense OR MIT (we take MIT).
+ignore = "0.4"
+# File watching: CC0-1.0 (inotify on Linux, FSEvents on macOS).
+notify = "9"
+# Workspace search (ripgrep's libraries): Unlicense OR MIT (we take MIT).
+grep-searcher = "0.1"
+grep-regex = "0.1"
+grep-matcher = "0.1"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
