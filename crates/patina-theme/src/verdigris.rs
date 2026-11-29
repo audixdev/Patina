@@ -1,7 +1,11 @@
 //! "Verdigris": Patina's own default themes. Original palette (see
 //! `docs/design-notes.md`); contrast is checked by the tests in `lib.rs`.
 
-use crate::{Color, Colors, Motion, Radii, Spacing, Theme, ThemeKind, TypeScale, TypeStep};
+use crate::tokens::{FontStyle, SemanticTheme, TokenRule, TokenStyle, TokenTheme};
+use crate::{
+    Color, Colors, Motion, Radii, Spacing, SyntaxTheme, Theme, ThemeKind, TypeScale, TypeStep,
+};
+use std::sync::Arc;
 
 const fn c(hex: u32) -> Color {
     Color::hex(hex)
@@ -53,10 +57,109 @@ fn motion() -> Motion {
     }
 }
 
+/// Syntax colors of one variant, by role.
+struct Syntax {
+    comment: Color,
+    keyword: Color,
+    string: Color,
+    escape: Color,
+    number: Color,
+    function: Color,
+    ty: Color,
+    parameter: Color,
+    property: Color,
+    operator: Color,
+    punctuation: Color,
+    attribute: Color,
+    namespace: Color,
+    label: Color,
+}
+
+/// Token rules shared by both variants: TextMate scopes (what imported
+/// VS Code themes use too), so tree-sitter captures and, later, TextMate
+/// grammars resolve the same way.
+fn syntax(s: Syntax) -> Arc<SyntaxTheme> {
+    let fg = TokenStyle::fg;
+    let italic = FontStyle {
+        italic: true,
+        ..FontStyle::NONE
+    };
+    let bold = FontStyle {
+        bold: true,
+        ..FontStyle::NONE
+    };
+    let font = |f: FontStyle| TokenStyle {
+        foreground: None,
+        font_style: Some(f),
+    };
+    let r = TokenRule::new;
+    let rules = vec![
+        r(
+            "comment, punctuation.definition.comment",
+            fg(s.comment).with_font(italic),
+        ),
+        r("keyword, storage, keyword.control", fg(s.keyword)),
+        r("keyword.operator, punctuation.operator", fg(s.operator)),
+        r("keyword.operator.word, keyword.operator.new", fg(s.keyword)),
+        r("string, markup.inline.raw", fg(s.string)),
+        r(
+            "constant.character.escape, string.regexp, constant.regexp",
+            fg(s.escape),
+        ),
+        r(
+            "constant.numeric, constant.language, variable.other.constant,              variable.other.enummember",
+            fg(s.number),
+        ),
+        r(
+            "entity.name.function, support.function, meta.function-call",
+            fg(s.function),
+        ),
+        r(
+            "entity.name.type, support.type, support.class, entity.name.class",
+            fg(s.ty),
+        ),
+        r("variable.parameter", fg(s.parameter)),
+        r("variable.language", fg(s.keyword).with_font(italic)),
+        r(
+            "variable.other.property, support.type.property-name, meta.object-literal.key",
+            fg(s.property),
+        ),
+        r("punctuation", fg(s.punctuation)),
+        r(
+            "punctuation.definition.string, punctuation.definition.template-expression,              punctuation.special",
+            fg(s.escape),
+        ),
+        r(
+            "entity.other.attribute-name, entity.name.function.macro,              entity.name.function.preprocessor, entity.name.decorator, meta.attribute",
+            fg(s.attribute),
+        ),
+        r("entity.name.tag", fg(s.keyword)),
+        r("entity.name.namespace, entity.name.module", fg(s.namespace)),
+        r("entity.name.label", fg(s.label)),
+        r(
+            "markup.heading, entity.name.section",
+            fg(s.function).with_font(bold),
+        ),
+        r("markup.bold", font(bold)),
+        r("markup.italic", font(italic)),
+        r("markup.underline.link, string.other.link", fg(s.ty)),
+        r("markup.quote", fg(s.comment).with_font(italic)),
+        r("markup.list, punctuation.definition", fg(s.punctuation)),
+        r("invalid", fg(s.number)),
+    ];
+    Arc::new(SyntaxTheme {
+        tokens: TokenTheme::new(rules),
+        semantic: SemanticTheme {
+            enabled: true,
+            rules: Vec::new(),
+        },
+    })
+}
+
 pub fn dark() -> Theme {
     let text = c(0xD9D3C4); // parchment
     Theme {
-        name: "Verdigris Dark",
+        name: "Verdigris Dark".into(),
         kind: ThemeKind::Dark,
         colors: Colors {
             window_bg: c(0x111413),
@@ -98,6 +201,22 @@ pub fn dark() -> Theme {
             info: c(0x78AEE0),
             success: c(0x86C47F),
         },
+        syntax: syntax(Syntax {
+            comment: c(0x8A968F),
+            keyword: c(0xD9A06A),   // copper
+            string: c(0xA9C98C),    // lichen
+            escape: c(0xE2C46E),    // brass
+            number: c(0xE79A8A),    // rose clay
+            function: c(0x6FCDB2),  // verdigris
+            ty: c(0x86BEDB),        // patina blue
+            parameter: c(0xE0CFA6), // sand
+            property: c(0xB9D2C7),  // pale mint
+            operator: c(0xAAB8B1),
+            punctuation: c(0x949F99),
+            attribute: c(0xBFA6DA), // lavender
+            namespace: c(0x9DC7B7),
+            label: c(0xD4B06E),
+        }),
         spacing: spacing(),
         radii: radii(),
         type_scale: type_scale(),
@@ -108,7 +227,7 @@ pub fn dark() -> Theme {
 pub fn light() -> Theme {
     let text = c(0x232D29);
     Theme {
-        name: "Verdigris Light",
+        name: "Verdigris Light".into(),
         kind: ThemeKind::Light,
         colors: Colors {
             window_bg: c(0xE9E4D8),
@@ -150,6 +269,22 @@ pub fn light() -> Theme {
             info: c(0x2B6196),
             success: c(0x386F33),
         },
+        syntax: syntax(Syntax {
+            comment: c(0x636D68),
+            keyword: c(0x95501A),   // copper
+            string: c(0x4A6828),    // lichen
+            escape: c(0x765900),    // brass
+            number: c(0xA23D30),    // rose clay
+            function: c(0x12685A),  // verdigris
+            ty: c(0x1D5C84),        // patina blue
+            parameter: c(0x6A5525), // sand
+            property: c(0x3D5A4F),  // pale mint
+            operator: c(0x4F5A55),
+            punctuation: c(0x5A6560),
+            attribute: c(0x6C4A92), // lavender
+            namespace: c(0x356255),
+            label: c(0x765900),
+        }),
         spacing: spacing(),
         radii: radii(),
         type_scale: type_scale(),

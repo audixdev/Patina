@@ -8,9 +8,20 @@
 //! Code theme.
 
 mod color;
+pub mod tokens;
 mod verdigris;
+pub mod vscode;
 
 pub use color::{Color, contrast_ratio};
+use std::sync::Arc;
+pub use tokens::{FontStyle, SemanticTheme, TokenStyle, TokenTheme};
+
+/// Syntax colors: TextMate scope rules and semantic token rules.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyntaxTheme {
+    pub tokens: TokenTheme,
+    pub semantic: SemanticTheme,
+}
 
 /// Whether a theme is dark or light (extensions see this as the theme kind).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,9 +146,11 @@ pub struct Motion {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
-    pub name: &'static str,
+    pub name: String,
     pub kind: ThemeKind,
     pub colors: Colors,
+    /// Shared: themes are cloned often, the rules never change.
+    pub syntax: Arc<SyntaxTheme>,
     pub spacing: Spacing,
     pub radii: Radii,
     pub type_scale: TypeScale,
@@ -227,6 +240,19 @@ mod tests {
             );
             let a = contrast_ratio(c.caret, bg);
             assert!(a >= AA_NON_TEXT, "{}: caret on {name} = {a:.2}", theme.name);
+        }
+        // Every syntax color is AA text on the editor and the current
+        // line, and at least 3:1 on the selection (selected text is
+        // transient; VS Code's own themes go lower).
+        for fg in theme.syntax.tokens.foregrounds() {
+            for (name, bg, min) in [
+                ("editor_bg", c.editor_bg, AA_TEXT),
+                ("current_line", c.current_line, AA_TEXT),
+                ("selection", c.selection, AA_NON_TEXT),
+            ] {
+                let r = contrast_ratio(fg, bg);
+                assert!(r >= min, "{}: syntax {fg:?} on {name} = {r:.2}", theme.name);
+            }
         }
         for (name, fg) in [
             ("line_number", c.line_number),
