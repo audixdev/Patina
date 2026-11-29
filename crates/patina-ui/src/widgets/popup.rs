@@ -23,6 +23,15 @@ pub enum Anchor {
     /// The content's top-left corner at this point, moved left/up if it
     /// would leave the window (context menus).
     At(Point),
+    /// Next to a text line spanning `top..bottom` at `x`: below it (or
+    /// above with `prefer_above`), on the other side when it does not fit
+    /// (completion lists, hovers).
+    Line {
+        x: f32,
+        top: f32,
+        bottom: f32,
+        prefer_above: bool,
+    },
 }
 
 pub struct Popup {
@@ -34,6 +43,7 @@ pub struct Popup {
     /// Padding the last `style` used to place the content.
     pad: std::cell::Cell<(f32, f32)>,
     restyle: bool,
+    modal: bool,
 }
 
 impl Popup {
@@ -45,6 +55,17 @@ impl Popup {
             content: Size::ZERO,
             pad: std::cell::Cell::new((0.0, 0.0)),
             restyle: false,
+            modal: true,
+        }
+    }
+
+    /// A popup whose backdrop lets the pointer through (hovers, the
+    /// completion list): only its content is hit, and it never dismisses
+    /// itself.
+    pub fn non_modal(label: impl Into<String>, anchor: Anchor) -> Self {
+        Self {
+            modal: false,
+            ..Self::new(label, anchor)
         }
     }
 
@@ -69,6 +90,28 @@ impl Popup {
                 };
                 (x, y)
             }
+            Anchor::Line {
+                x,
+                top,
+                bottom,
+                prefer_above,
+            } => {
+                let x = if self.viewport.w > 0.0 {
+                    x.min(self.viewport.w - self.content.w - 4.0).max(0.0)
+                } else {
+                    x
+                };
+                let h = self.content.h;
+                let fits_below = self.viewport.h <= 0.0 || bottom + h <= self.viewport.h;
+                let fits_above = top - h >= 0.0;
+                let above = if prefer_above {
+                    fits_above || !fits_below
+                } else {
+                    !fits_below && fits_above
+                };
+                let y = if above { (top - h).max(0.0) } else { bottom };
+                (x, y)
+            }
         }
     }
 }
@@ -81,7 +124,7 @@ impl Widget for Popup {
         self.pad.set((left, top));
         let align = match self.anchor {
             Anchor::TopCenter { .. } => taffy::AlignItems::CENTER,
-            Anchor::At(_) => taffy::AlignItems::FLEX_START,
+            Anchor::At(_) | Anchor::Line { .. } => taffy::AlignItems::FLEX_START,
         };
         taffy::Style {
             position: taffy::Position::Absolute,
@@ -118,6 +161,10 @@ impl Widget for Popup {
 
     fn floats(&self) -> bool {
         true
+    }
+
+    fn pointer_transparent(&self) -> bool {
+        !self.modal
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {

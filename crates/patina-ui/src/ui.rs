@@ -770,7 +770,7 @@ impl Ui {
                 return Some(h);
             }
         }
-        inside.then_some(id)
+        (inside && !n.widget.pointer_transparent()).then_some(id)
     }
 
     /// `id`, its parent, …, the root.

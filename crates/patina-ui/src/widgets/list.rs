@@ -84,6 +84,11 @@ impl VirtualList {
         self
     }
 
+    /// The flexbox style (apply with `Ui::update`, which restyles).
+    pub fn style_mut(&mut self) -> &mut taffy::Style {
+        &mut self.style
+    }
+
     pub fn set_model(&mut self, model: impl ListModel + 'static) {
         self.model = Box::new(model);
         self.selected = None;

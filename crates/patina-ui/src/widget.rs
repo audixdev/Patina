@@ -65,6 +65,10 @@ pub enum ActionKind {
     ContextMenu(usize),
     /// An app timer requested with [`crate::Ui::request_action_timer`].
     Timer,
+    /// The pointer rested over content long enough for a hover (editors).
+    PointerRested,
+    /// The pointer left what a shown hover was for.
+    HoverEnded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -369,6 +373,12 @@ pub trait Widget: Any {
 
     /// Children are clipped to this widget's rectangle.
     fn clips_children(&self) -> bool {
+        false
+    }
+
+    /// Hit testing sees through this widget (its children still get hit):
+    /// non-modal popups.
+    fn pointer_transparent(&self) -> bool {
         false
     }
 
