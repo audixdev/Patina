@@ -111,6 +111,24 @@ check the real window, the real file system and the real trash.
 | Imported light theme: selection, find matches, line numbers and status bar readable | not run |
 | Ctrl+/ toggles the comment token of the detected language (`#` in Python/YAML/shell, `//` in Rust/JSONC) | not run |
 
+## Language servers (M8)
+
+With rust-analyzer on `PATH` (it is in `nix-shell`), open this repository.
+
+| Case | Result |
+|---|---|
+| Open a `.rs` file: status bar shows "rust-analyzer: starting", then its indexing progress, then nothing; Output panel (Ctrl+Shift+U) has the start line and server log | not run (automated with a fake server: `language_server_features`) |
+| Type an error (`let x: u32 = "a";`): a red squiggle appears within a second or two, the status bar counts it, the Problems panel (Ctrl+Shift+M) lists it; Enter on the row jumps there; fixing it clears all three | not run |
+| Rest the pointer on an identifier: a hover with its type/docs appears above it and goes away when the pointer leaves the word; on a squiggle it shows the message first | not run |
+| Type `self.` / `Vec::`: the list opens below the caret, Up/Down/PageUp/PageDown move, typing filters, Enter/Tab insert, Escape closes; a function inserts with its argument placeholder selected, Tab moves to the next one | not run |
+| Accept a completion for an item from a crate that is not imported: the `use` line is added at the top | not run |
+| F12 on a function from another file opens that file at the definition | not run |
+| Ctrl+Shift+O lists the file's symbols (indented by nesting); typing filters; Enter selects the name | not run |
+| F8 / Shift+F8 walk through problems (and into other files with problems) | not run |
+| Rename `rust-analyzer` away from `PATH` (or set `"patina.lsp.servers": {"rust-analyzer": {"command": ["nope"]}}`): opening a `.rs` file says once that it was not found, with the setting to fix it; no download happens | automated (`a_missing_language_server_is_reported_once`) |
+| `kill` the rust-analyzer process: the status bar says it restarts; diagnostics come back; after 5 kills in 3 minutes it stays stopped until "Language Servers: Restart" | not run |
+| Type quickly in a 10k-line file with completion lists popping up: no stutter, no lag behind the keys | not run (headless: `lsp_keystroke_cost`, see `docs/perf.md` "M8") |
+
 ## Screen reader (M10)
 
 Orca on GNOME and KDE: the editor reads as a multi-line text field; arrow

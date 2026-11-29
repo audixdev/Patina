@@ -306,6 +306,36 @@ const WORKBENCH: &[(&str, &str, &str)] = &[
         "",
         "Change Language Mode",
     ),
+    ("editor.action.triggerSuggest", "", "Trigger Suggest"),
+    ("editor.action.showHover", "", "Show or Focus Hover"),
+    ("editor.action.revealDefinition", "", "Go to Definition"),
+    (
+        "editor.action.marker.nextInFiles",
+        "",
+        "Go to Next Problem in Files (Error, Warning, Info)",
+    ),
+    (
+        "editor.action.marker.prevInFiles",
+        "",
+        "Go to Previous Problem in Files (Error, Warning, Info)",
+    ),
+    (
+        "editor.action.marker.next",
+        "",
+        "Go to Next Problem (Error, Warning, Info)",
+    ),
+    (
+        "editor.action.marker.prev",
+        "",
+        "Go to Previous Problem (Error, Warning, Info)",
+    ),
+    (
+        "workbench.action.gotoSymbol",
+        "",
+        "Go to Symbol in Editor...",
+    ),
+    ("patina.lsp.restart", "Language Servers", "Restart"),
+    ("patina.lsp.showOutput", "Language Servers", "Show Output"),
     (
         "workbench.action.toggleLightDarkThemes",
         "Preferences",

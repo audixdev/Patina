@@ -305,18 +305,61 @@ startup) come first.
   theme preview while choosing; language-specific settings
   (`"[rust]": {…}`); folding and indentation from the tree
 
-#### M8: LSP (`patina-lsp`)
-- [ ] Client on `patina-rpc` with `lsp-types` (MIT): lifecycle, document
-      sync (incremental), cancellation, progress, multiple servers per
-      workspace
-- [ ] Server configuration per language. **No automatic downloads**
-      (network rule): Patina finds servers on `PATH` or in settings and
-      says clearly when one is missing
-- [ ] Diagnostics (inline and in the Problems panel), completion (popup,
-      snippets, resolve), hover, go-to-definition, plus document symbols
-      if cheap
-- [ ] Latency check: typing with completion active stays within the
-      keystroke budget (async, never blocking a frame)
+#### M8: LSP (`patina-lsp`) ✅ (manual checks pending)
+- [x] Client on `patina-rpc` with `lsp-types` (MIT): one protocol thread
+      per server (`patina_lsp::Client`; the UI only queues commands and
+      gets `ServerEvent`s), lifecycle (initialize/initialized, shutdown/
+      exit with a kill after 1.5 s, crash detection with stderr tail),
+      incremental document sync (buffer byte edits merged into disjoint
+      regions, `patina_lsp::sync`; property-tested against a server-side
+      replay), UTF-8/UTF-16/UTF-32 position encodings (UTF-8 preferred;
+      `patina_lsp::position`, including LSP's line breaks vs ropey's),
+      `$/cancelRequest`, `$/progress` work-done progress, server requests
+      (`workspace/configuration` from settings, `workspaceFolders`,
+      `workDoneProgress/create`, registrations acknowledged), multiple
+      servers per workspace (one per server and project root; several per
+      language). `patina-rpc` got string/null request ids and a lenient
+      reader that skips malformed bodies
+- [x] Server configuration per language (`patina_lsp::config`): built-in
+      list (rust-analyzer, clangd, gopls, pyright, typescript-language-
+      server, bash-language-server, taplo, vscode-json-language-server,
+      yaml-language-server, marksman) overridden or extended by
+      `patina.lsp.servers` (command, languages, enabled, rootMarkers,
+      initializationOptions, settings, env); `patina.lsp.enabled`,
+      `--no-lsp`. **No automatic downloads** (D4): servers are looked up
+      on `PATH`; a missing one is reported once (status bar + Output) with
+      the setting to fix it. Servers start lazily with the first document
+      of their language; crashed servers restart (not after 5 crashes in
+      3 minutes); `Language Servers: Restart`
+- [x] Diagnostics: squiggles (error/warning/info; hints not drawn) that
+      follow edits until the next publish, Problems panel (tree by file,
+      Enter/double click opens at the range), status bar counts, F8 /
+      Shift+F8 / Alt+F8 navigation with the message in a hover.
+      Completion: quick suggestions while typing and trigger characters,
+      Ctrl+Space, local fuzzy filtering, re-request for incomplete lists,
+      insert/replace ranges extended over typed text, snippets (tab stops,
+      placeholders, choices; Tab/Escape), `completionItem/resolve`
+      (documentation, auto-import edits applied after accepting).
+      Hover (pointer rest, `editor.hover.delay`, or Ctrl+K Ctrl+I; with
+      the diagnostics at that spot), Go to Definition (F12; opens other
+      files), Go to Symbol in Editor (Ctrl+Shift+O), Output panel (server
+      logs and stderr)
+- [x] Latency check: every server call is asynchronous; see `docs/perf.md`
+      "M8" for keystroke → GPU done with rust-analyzer attached
+- Toolkit: non-modal popups (`Popup::non_modal`, `Widget::pointer_transparent`),
+  `Anchor::Line` (below/above a text line), `ActionKind::PointerRested` /
+  `HoverEnded`, `VirtualList::style_mut`; editor markers (`Marker`,
+  squiggles), tracked ranges, the sync edit log (`track_edits` /
+  `take_sync_edits`), `caret_rect`
+- Left for later: semantic tokens (the theme side is ready), signature
+  help, code actions / quick fixes, rename, references, formatting,
+  workspace symbols, `workspace/applyEdit` (answered "not applied"),
+  pull diagnostics (`textDocument/diagnostic`), commit characters,
+  Ctrl+click navigation, a peek view for several definitions, sticky
+  hovers (the pointer cannot move into a hover yet), icons in the
+  Problems panel and completion list, untitled documents, related
+  information, mirrors of snippet placeholders (they start empty),
+  snippet variables (`$TM_FILENAME`: their default)
 
 #### M9: Integrated terminal (`patina-terminal`)
 - [ ] `alacritty_terminal` (Apache-2.0) for VT parsing and grid state,
@@ -346,7 +389,7 @@ startup) come first.
 | D1 | Icon set, and mapping extension codicon *names* to our glyphs | M3 | **Decided:** Lucide (ISC), subset bundled; name mapping allowed |
 | D2 | Fuzzy matcher license: `nucleo` is MPL-2.0 (file-level copyleft), not in `deny.toml`'s allow-list | M5/M6 | **Assumed in M5:** our own (`patina-workbench::fuzzy`); revisit for M6's file picker if it is too slow on large trees |
 | D3 | Bundled coding font, or system monospace only | M3 | Bundle one OFL font (e.g. JetBrains Mono) as a fallback; the system font stays the default |
-| D4 | Language servers are never downloaded automatically, only found on `PATH` or configured | M8 | Yes (follows the network rule) |
+| D4 | Language servers are never downloaded automatically, only found on `PATH` or configured | M8 | **Assumed in M8:** yes (follows the network rule) |
 | D5 | Default GPU backend on Linux: Vulkan (198 ms to first frame here) or GL (81 ms) | M3/M10 | **Decided:** GL first, Vulkan as the fallback. Revisit in M10 if GL frame times or driver bugs disappoint |
 
 ### Risks

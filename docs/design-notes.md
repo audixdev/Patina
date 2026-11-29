@@ -9,8 +9,8 @@ they ship.
 - Name: **Patina**, after the green-blue film on aged copper and bronze.
   The visual language follows from it: oxidised-copper accents on warm,
   dark, slightly green neutrals.
-- No logo, app icon or wordmark yet. To be designed in Phase 1 (original
-  artwork).
+- Logo, app icon and wordmark: see `docs/brand.md` and `assets/brand/`
+  (a caret-stemmed `P` whose bowl is copper-to-verdigris strata).
 
 ## Verdigris themes (`crates/patina-theme`, M3)
 
@@ -139,6 +139,31 @@ colors change, so the UI stays recognisably Patina.
   (e.g. JetBrains Mono, Fira Code, Source Code Pro). OFL is not in
   `deny.toml` because it does not apply to crates. Fonts are tracked in
   `THIRD_PARTY_NOTICES`.
+
+## Language features (M8)
+
+- **Squiggles:** a 1 px zig-zag (2 px steps, 1 px amplitude) in the
+  theme's `error` / `warning` / `info` colors, 3 px above the row's
+  bottom. Hints are not drawn (VS Code shows faint dots; ours may come
+  with the "unnecessary" fade). Empty ranges get at least 0.8 of a
+  character so they stay visible.
+- **Completion list:** a non-modal raised surface (`surface_raised`,
+  `radii.sm`, hairline border) 440 px wide, at most 10 rows, below the
+  word being completed (above when it does not fit). Rows show the label
+  with the matched characters marked and, dimmed, the item's detail or
+  its kind in words. The selected item's detail and documentation show
+  underneath (plain text; Markdown is flattened). No kind icons yet:
+  Lucide has no direct set for completion kinds; to be designed.
+- **Hover:** the same surface, monospace text (code role), at most
+  560 × 320 px, above the hovered line when it fits. Diagnostics at the
+  spot come first, then the server's text.
+- **Problems panel:** a tree of files (name, folder and count dimmed)
+  and their problems (message; severity word, source and code,
+  `[Ln, Col]` dimmed). Severity icons are missing (Lucide's `circle-x`,
+  `triangle-alert` and `info` would fit; not added this session).
+- **Status bar:** problem counts in words ("2 errors, 1 warning") on the
+  left; language server progress ("rust-analyzer: Indexing 40%") or
+  "starting"/"stopped" on the right, nothing while idle.
 
 ## Things that may look close to VS Code: flagged for review
 

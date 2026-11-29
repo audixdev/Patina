@@ -1,6 +1,150 @@
 # Handoff: project state for the next session
 
-## Latest session summary (2026-11-29, M7: syntax and themes)
+## Latest session summary (2026-11-29, M8: language servers)
+
+**M8 is implemented; GUI benches and manual checks were not run** (the
+desktop session was locked: `patina --bench-type` got no frames). All
+uncommitted, on top of `54491d9` (M7 is committed). fmt, clippy
+`-D warnings`, `cargo test --workspace` (all pass; `PROPTEST_CASES=4096`)
+and `cargo deny check` pass. Checked against the real rust-analyzer
+through the client (`lsp-probe`) and through the workbench headlessly
+(`lsp_keystroke_cost`); the UI was not looked at.
+
+### Done
+- **`patina-lsp`** (was empty): `client` (process + reader + stderr
+  threads, one protocol thread per server that owns the synced texts;
+  lifecycle, shutdown/exit/kill, crash reports with the stderr tail,
+  queued commands until `initialize` returns, `$/cancelRequest`,
+  `$/progress`, server requests: configuration, workspaceFolders,
+  progress create, registrations, showMessageRequest; `applyEdit`
+  answered "not applied"); `sync` (buffer byte edits → disjoint changed
+  regions → incremental `didChange`, property-tested by replaying them
+  server-side); `position` (UTF-8/16/32, LSP line breaks vs ropey's
+  extra ones); `config` (built-in servers, `patina.lsp.servers`
+  overrides, `PATH` lookup, project roots, `workspace/configuration`
+  from flat VS Code-style settings); `convert` (completion, hover with
+  Markdown flattened, definition/links, document symbols, diagnostics);
+  `snippet` (tab stops, placeholders, choices, escapes); `uri`. Example
+  `lsp-probe` (timings against a real server). `lsp-types` 0.97 (MIT;
+  pulls `fluent-uri` MIT/Apache-2.0 and a second `bitflags` 1.x, a
+  `multiple-versions` warning only).
+- **`patina-rpc`**: string and null request ids (`Id`),
+  `read_message_lenient` (skips malformed bodies and junk header lines),
+  `write_body`.
+- **Toolkit**: non-modal popups (`Popup::non_modal`,
+  `Widget::pointer_transparent`), `Anchor::Line`, `ActionKind::
+  PointerRested` / `HoverEnded`, `VirtualList::style_mut`.
+- **Editor**: diagnostic markers drawn as squiggles, moved through edits
+  (`set_markers`, binary-searched per frame), tracked ranges (snippet
+  stops), the language client's edit log (`track_edits` /
+  `take_sync_edits`), `caret_rect`, pointer-rest hover detection
+  (`hover_delay`), `line_height` / `char_width`.
+- **Workbench** (`shell/lsp.rs`): servers start lazily per (server,
+  project root) when a document of their language opens; a reconcile
+  pass keeps open/close/language/rename in sync (split copies: the first
+  view of a path is synced, all show its diagnostics); Problems panel,
+  status bar counts and server progress, F8/Shift+F8/Alt+F8; completion
+  (quick suggestions, trigger characters, Ctrl+Space, local filtering,
+  incomplete lists, snippets with Tab/Escape, resolve + auto-import
+  edits), hover (pointer and Ctrl+K Ctrl+I, with diagnostics), F12, Go to
+  Symbol (Ctrl+Shift+O), Output panel, `Language Servers: Restart` /
+  `Show Output`, crash restarts (stop after 5 in 3 minutes), missing
+  servers reported once. Settings: `patina.lsp.enabled`,
+  `patina.lsp.servers`, `editor.hover.enabled`/`delay`,
+  `editor.suggestOnTriggerCharacters`, `editor.suggest.insertMode`,
+  `editor.acceptSuggestionOnEnter`, `editor.quickSuggestions` (read, VS
+  Code's object or a bool). `--no-lsp` / `ShellConfig::no_lsp`.
+- **Fixed an M7 bug** found while measuring: the syntax worker cancelled
+  the first full parse for every newer edit, so typing quickly right
+  after opening a big file kept it uncolored indefinitely
+  (`worker.rs`; regression test fails without the fix).
+- Tests: client against an in-process fake server (sync with non-ASCII
+  edits in three encodings, requests, cancel, shutdown, crash, missing
+  program); workbench end to end with a fake server process (the test
+  binary re-runs itself as the server): diagnostics, Problems, status,
+  completion + snippet + resolve import, hover, definition, symbols,
+  restart; editor markers/sync log/pointer rest.
+- Docs: `docs/perf.md` "M8", roadmap M8, manual-test rows "Language
+  servers (M8)", design notes "Language features (M8)", CLAUDE.md
+  (pitfall, commands).
+
+### Measurements (machine A, headless; `docs/perf.md` "M8")
+- UI thread per keystroke with rust-analyzer: p50 0.033 → 0.035 ms (sync
+  + request); paint unchanged apart from rust-analyzer using other cores.
+- 10,229-item completion reply: 3.7 ms worst case on the UI thread (was
+  7.4 ms before capping rows at 500); filtering 0.14 ms p50.
+- rust-analyzer: initialize 25 ms; warm hover 59 ms, completion 128 ms,
+  definition 3 ms, symbols 20 ms.
+- **Not measured:** keystroke → GPU p99 with LSP, startup, idle with a
+  server running. The keystroke budget is not re-confirmed end to end
+  for M7 or M8.
+
+### Assumptions made (proposed defaults taken)
+- D4 as proposed: never download servers; built-in list of common
+  open-source servers found on `PATH` (none bundled).
+- One server process per (server name, project root); the root is the
+  open folder when the file is inside it, else the nearest ancestor with
+  a root marker (`Cargo.toml`, `go.mod`, …), else the file's folder.
+- UTF-8 positions preferred, UTF-16 fallback. Documents over 32 MB are
+  not sent to servers. Untitled documents are not sent.
+- `workspace/configuration` answers from settings.json keys with the
+  section prefix (`"rust-analyzer.check.command": "clippy"`) merged
+  with `patina.lsp.servers.<name>.settings`.
+- Command IDs follow VS Code (`editor.action.triggerSuggest`,
+  `acceptSelectedSuggestion`, `editor.action.revealDefinition`,
+  `editor.action.marker.nextInFiles`, `workbench.action.gotoSymbol`, …);
+  `editor.action.hideHover` and `leaveSnippet` are used for Escape
+  (I was not sure of VS Code's exact IDs for hiding a hover); our own:
+  `patina.lsp.restart`, `patina.lsp.showOutput`.
+- Completion: insert mode by default; the list keeps the best 500
+  matches; resolve runs for the selected item and again after accepting
+  one that was not resolved (auto-imports land a moment later).
+- Hovers end when the pointer leaves the hovered word (no "sticky"
+  hover you can move into yet). Hints are not drawn.
+- No icons for severities or completion kinds (Lucide has candidates;
+  not added without checking the set).
+- Crash policy: restart, but not after 5 crashes in 3 minutes (as VS
+  Code's client).
+- On quit, servers get `shutdown`/`exit` without waiting (a busy server
+  is killed by its own EOF handling or our thread's kill timer only if
+  the process lives long enough).
+
+### Questions for you
+1. Please run the M8 rows of `docs/manual-tests.md` and the GUI benches
+   (`--bench-type 1000` on a 10k-line file in a Cargo project, with and
+   without `--no-lsp`; startup; idle) — none could run this session.
+   Still open: M4–M7 manual rows and the M7 GUI benches.
+2. `assets/brand/`, `docs/brand.md` and the `brand/` line in CLAUDE.md
+   appeared during this session and are not mine; I left them as they
+   are (not in the commit split below).
+3. Icons: add Lucide `circle-x`, `triangle-alert`, `info` (Problems,
+   hover) and pick glyphs for completion kinds?
+4. Should `workspace/applyEdit` (needed by code actions/rename, not in
+   M8) be implemented before M9, or with Phase 2?
+5. Still open from M7: VS Code built-in themes import, optional
+   grammars for binary size.
+
+### Suggested commit split
+1. `patina-rpc: string and null request ids, lenient reader`:
+   `crates/patina-rpc/`, `crates/patina-exthost/src/lib.rs`.
+2. `patina-syntax: never cancel a first parse`: `crates/patina-syntax/`.
+3. `patina-lsp: client, incremental sync, positions, server config,
+   snippets`: `crates/patina-lsp/`, root `Cargo.toml`, `Cargo.lock`.
+4. `patina-ui: non-modal popups, line anchors, pointer-rest actions`:
+   `crates/patina-ui/`.
+5. `patina-editor: diagnostic markers, sync edit log, hover detection`:
+   `crates/patina-editor/`.
+6. `Language servers in the workbench (M8)`: `crates/patina-workbench/`,
+   `crates/patina-app/`, `CLAUDE.md` (my hunks), `docs/` (except
+   `docs/brand.md`).
+
+(Commits 5 and 6 need 4; 6 needs 3. Each builds in this order.)
+
+Next: the manual rows and GUI benches above, then M9 (terminal).
+
+---
+
+## Previous session summary (2026-11-29, M7: syntax and themes)
 
 **M7 is implemented (ADR 0004 accepted); the GUI benches
 and manual checks were not run.** All uncommitted, on top of `74bf467`
@@ -143,7 +287,7 @@ semantic token theme side is ready).
 
 ---
 
-## Previous session summary (2026-11-29, M6: workspace)
+## Earlier session summary (2026-11-29, M6: workspace)
 
 
 **M6 is implemented; the manual checks are not run.** All uncommitted, on
@@ -452,12 +596,12 @@ Updated 2026-11-28, after milestone M3. Read this first, then `CLAUDE.md`
 (the rules), then `docs/roadmap.md` (the detailed task list). Update this
 file when it goes stale.
 
-## Where we are: M1–M7 are done (M4–M7 manual checks pending), the work left in Phase 1 is M8–M10
+## Where we are: M1–M8 are done (M4–M8 manual checks pending), the work left in Phase 1 is M9–M10
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0: spikes | UI spike, extension host spike, ADRs 0001/0002 | ✅ Done |
-| 1: usable editor | A native editor good enough to develop Patina in for a day | **M1–M7 done. Next: M8. Remaining: M8–M10** |
+| 1: usable editor | A native editor good enough to develop Patina in for a day | **M1–M8 done. Next: M9. Remaining: M9–M10** |
 | 2: extension compatibility | `vscode.*` API, Open VSX installs, top-30 extensions, webviews, TextMate grammars | Not started |
 | 3: breadth | DAP UI, git UI, tasks, remote dev, settings UI | Not started |
 
@@ -534,7 +678,7 @@ update the README).
 | D1 | Icon set | M3 | **Decided:** Lucide, subset bundled; codicon names may map to our glyphs |
 | D2 | Fuzzy matcher: `nucleo` is MPL-2.0, which `deny.toml` doesn't allow | M5/M6 | **Assumed in M5:** our own (`patina-workbench::fuzzy`) |
 | D3 | Bundle a coding font, or system monospace only | M4 | Assumed in M4: system monospace only; one OFL fallback only when needed |
-| D4 | Never auto-download language servers | M8 | Proposed: yes (network rule) |
+| D4 | Never auto-download language servers | M8 | **Assumed in M8:** yes (network rule) |
 | D5 | Default GPU backend on Linux | M3 | **Decided:** GL first, Vulkan fallback; revisit in M10 |
 | — | Node runtime packaging for the extension host | Phase 2 | Open |
 | — | Design-note ASKs: `vscode.version`, `env.machineId`, "Patina" name check | Before release | See `docs/design-notes.md` |

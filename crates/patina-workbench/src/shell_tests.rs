@@ -36,6 +36,7 @@ fn config(dir: &Path) -> ShellConfig {
         folder: Some(dir.join("project")),
         file: None,
         wrap: false,
+        no_lsp: true,
         config_dir: Some(dir.join("config")),
         state_dir: Some(dir.join("state")),
         fresh_layout: false,
@@ -998,4 +999,467 @@ fn files_associations_and_imported_themes() {
         rows.iter()
             .any(|r| r.label == "Ocean" && r.detail == "current")
     );
+}
+
+/// Not a test on its own: the language server for `language_server_features`
+/// (the test binary runs itself with `PATINA_FAKE_LS=1`). Speaks LSP on
+/// stdin/stdout; libtest's own lines on stdout are skipped by the client's
+/// lenient reader.
+#[test]
+fn fake_language_server() {
+    if std::env::var_os("PATINA_FAKE_LS").is_none() {
+        return;
+    }
+    use patina_rpc::{Message, read_message, write_message};
+    use serde_json::json;
+    let stdin = std::io::stdin();
+    let mut r = std::io::BufReader::new(stdin.lock());
+    let mut w = std::io::stdout();
+    let mut text = String::new();
+    let mut uri = String::new();
+    let pos_of = |text: &str, byte: usize| {
+        let before = &text[..byte.min(text.len())];
+        let line = before.matches('\n').count();
+        let col = before.len() - before.rfind('\n').map_or(0, |i| i + 1);
+        json!({"line": line, "character": col})
+    };
+    let diags = |text: &str| match text.find("bad") {
+        Some(b) => json!([{"range": {"start": pos_of(text, b), "end": pos_of(text, b + 3)},
+                           "severity": 1, "message": "bad is not allowed", "source": "fake"}]),
+        None => json!([]),
+    };
+    while let Ok(Some(m)) = read_message(&mut r) {
+        match m {
+            Message::Request { id, method, params } => {
+                let result = match method.as_str() {
+                    "initialize" => json!({"capabilities": {
+                        "positionEncoding": "utf-8",
+                        "textDocumentSync": {"openClose": true, "change": 2, "save": {}},
+                        "completionProvider": {"triggerCharacters": ["."], "resolveProvider": true},
+                        "hoverProvider": true, "definitionProvider": true, "documentSymbolProvider": true}}),
+                    "textDocument/completion" => {
+                        let p = params["position"].clone();
+                        let line = p["line"].as_u64().unwrap() as usize;
+                        let ch = p["character"].as_u64().unwrap() as usize;
+                        let l = text.lines().nth(line).unwrap_or("");
+                        let start = l[..ch.min(l.len())]
+                            .rfind(|c: char| !c.is_alphanumeric() && c != '_')
+                            .map_or(0, |i| i + 1);
+                        let range = json!({"start": {"line": line, "character": start}, "end": p});
+                        json!({"isIncomplete": false, "items": [
+                            {"label": "println", "kind": 3, "insertTextFormat": 2, "sortText": "a",
+                             "textEdit": {"range": range, "newText": "println!(${1:msg})$0"}},
+                            {"label": "print", "kind": 3, "sortText": "b", "data": 1},
+                            {"label": "zebra", "kind": 6, "sortText": "c"}
+                        ]})
+                    }
+                    "completionItem/resolve" => {
+                        let mut it = params.clone();
+                        it["documentation"] = json!("Prints to stdout.");
+                        if it["label"] == "print" {
+                            it["additionalTextEdits"] = json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "use std::fmt;\n"}]);
+                        }
+                        it
+                    }
+                    "textDocument/hover" => {
+                        json!({"contents": {"kind": "markdown", "value": "```rust\nfn main()\n```\nThe entry point."}})
+                    }
+                    "textDocument/definition" => {
+                        let at = text.find("main").unwrap_or(0);
+                        json!({"uri": uri, "range": {"start": pos_of(&text, at), "end": pos_of(&text, at + 4)}})
+                    }
+                    "textDocument/documentSymbol" => json!([{"name": "main", "kind": 12,
+                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 12}},
+                        "selectionRange": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 7}}}]),
+                    _ => serde_json::Value::Null,
+                };
+                write_message(
+                    &mut w,
+                    &Message::Response {
+                        id,
+                        result: Ok(result),
+                    },
+                )
+                .unwrap();
+            }
+            Message::Notification { method, params } => {
+                match method.as_str() {
+                    "exit" => std::process::exit(0),
+                    "textDocument/didOpen" => {
+                        text = params["textDocument"]["text"].as_str().unwrap().into();
+                        uri = params["textDocument"]["uri"].as_str().unwrap().into();
+                    }
+                    "textDocument/didChange" => {
+                        let ch: Vec<patina_lsp::lsp_types::TextDocumentContentChangeEvent> =
+                            serde_json::from_value(params["contentChanges"].clone()).unwrap();
+                        patina_lsp::sync::apply(&mut text, &ch, patina_lsp::Encoding::Utf8);
+                    }
+                    _ => continue,
+                }
+                write_message(
+                    &mut w,
+                    &Message::Notification {
+                        method: "textDocument/publishDiagnostics".into(),
+                        params: json!({"uri": uri, "diagnostics": diags(&text)}),
+                    },
+                )
+                .unwrap();
+            }
+            Message::Response { .. } => {}
+        }
+    }
+    std::process::exit(0);
+}
+
+fn lsp_dir(name: &str) -> PathBuf {
+    let dir = tmp(name);
+    let exe = std::env::current_exe().unwrap();
+    let settings = serde_json::json!({
+        "patina.lsp.servers": {
+            "rust-analyzer": {"enabled": false},
+            "fake": {
+                "command": [exe.to_string_lossy(), "--exact", "shell::tests::fake_language_server",
+                            "--nocapture", "--test-threads=1", "-q"],
+                "languages": ["rust"],
+                "env": {"PATINA_FAKE_LS": "1"}
+            }
+        },
+        "editor.hover.delay": 50
+    });
+    std::fs::write(dir.join("config/settings.json"), settings.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn language_server_features() {
+    let dir = lsp_dir("lsp");
+    let mut cfg = config(&dir);
+    cfg.no_lsp = false;
+    let mut h = H::with(dir.clone(), cfg);
+    h.open("b.rs");
+    assert!(
+        h.wait_for(|h| h.shell.lsp.servers.iter().any(|s| s.caps.is_some())),
+        "server initialized"
+    );
+    // Diagnostics: squiggle, Problems panel, status bar.
+    h.key("ctrl+end");
+    h.typ("bad");
+    assert!(h.wait_for(|h| h.active_editor().markers().len() == 1));
+    let m = h.active_editor().markers()[0].clone();
+    assert_eq!(m.bytes, 13..16);
+    assert_eq!(m.severity, patina_editor::Severity::Error);
+    assert_eq!(h.shell.lsp.summary, "1 error, 0 warnings");
+    let st = h.shell.ids.status_problems.unwrap();
+    assert_eq!(
+        h.ui.widget::<Label>(st).unwrap().text(),
+        "1 error, 0 warnings"
+    );
+    // Markers follow edits before the server answers.
+    h.key("ctrl+home");
+    h.typ("x");
+    assert_eq!(h.active_editor().markers()[0].bytes.start, 14);
+    h.key("backspace");
+    // Fixing it clears them.
+    h.key("ctrl+end");
+    h.key("backspace");
+    h.key("backspace");
+    h.key("backspace");
+    assert!(h.wait_for(|h| h.active_editor().markers().is_empty()));
+    assert_eq!(h.shell.lsp.summary, "");
+
+    // Completion: quick suggestions while typing, filtered locally; Enter
+    // inserts the snippet with its placeholder selected, Tab goes to $0.
+    h.typ("pr");
+    assert!(
+        h.wait_for(|h| h.shell.lsp.has_suggest()),
+        "suggestions shown"
+    );
+    let popup = h.shell.lsp.ids.suggest_popup.unwrap();
+    assert!(!h.ui.is_hidden(popup));
+    let shown: Vec<String> = {
+        let s = h.shell.lsp.suggest.as_ref().unwrap();
+        s.shown
+            .iter()
+            .map(|(i, _)| s.items[*i].label.clone())
+            .collect()
+    };
+    assert_eq!(shown, vec!["println", "print"], "zebra filtered out");
+    h.key("enter");
+    assert!(h.ui.is_hidden(popup));
+    assert_eq!(h.active_text(), "fn main() {}\nprintln!(msg)");
+    let sel = h.active_editor().editor().primary();
+    assert_eq!(
+        h.active_editor()
+            .editor()
+            .buffer()
+            .rope()
+            .slice(sel.start()..sel.end())
+            .to_string(),
+        "msg"
+    );
+    assert!(h.shell.lsp.in_snippet());
+    h.key("tab");
+    assert!(!h.shell.lsp.in_snippet());
+    assert_eq!(
+        h.active_editor().editor().primary().head,
+        "fn main() {}\nprintln!(msg)".chars().count()
+    );
+
+    // Escape closes the list; an item resolved after accepting adds its
+    // import.
+    h.typ(";");
+    h.key("enter");
+    h.typ("pri");
+    assert!(h.wait_for(|h| h.shell.lsp.has_suggest()));
+    h.key("escape");
+    assert!(!h.shell.lsp.has_suggest());
+    h.run("editor.action.triggerSuggest");
+    assert!(h.wait_for(|h| h.shell.lsp.has_suggest()));
+    h.key("down");
+    h.key("tab");
+    assert!(
+        h.wait_for(|h| h.active_text().starts_with("use std::fmt;\n")),
+        "{}",
+        h.active_text()
+    );
+    assert!(h.active_text().ends_with("print"), "{}", h.active_text());
+
+    // Hover at the caret and with the pointer.
+    h.key("ctrl+home");
+    h.key("down");
+    h.key("right");
+    h.key("right");
+    h.key("right");
+    h.key("right");
+    h.run("editor.action.showHover");
+    let hover = h.shell.lsp.ids.hover_popup.unwrap();
+    assert!(h.wait_for(|h| !h.ui.is_hidden(hover)));
+    let label = h.shell.lsp.ids.hover_label.unwrap();
+    assert_eq!(
+        h.ui.widget::<Label>(label).unwrap().text(),
+        "fn main()\nThe entry point."
+    );
+    h.key("escape");
+    assert!(h.ui.is_hidden(hover));
+
+    // Go to Definition selects `main`.
+    h.run("editor.action.revealDefinition");
+    assert!(h.wait_for(|h| {
+        let p = h.active_editor().editor().primary();
+        (p.start(), p.end()) == (17, 21)
+    }));
+
+    // Go to Symbol lists the document's symbols.
+    h.run("workbench.action.gotoSymbol");
+    assert!(h.wait_for(|h| matches!(&h.shell.palette, Some((PaletteMode::Symbols(_), rows, _)) if rows.iter().any(|r| r.label == "main"))));
+    h.key("escape");
+
+    // Restarting brings the server back.
+    h.run("patina.lsp.restart");
+    assert!(h.wait_for(|h| h.shell.lsp.servers.iter().any(|s| s.caps.is_some())));
+    assert!(h.shell.lsp.output.iter().any(|l| l.contains("Restarting")));
+}
+
+#[test]
+fn a_missing_language_server_is_reported_once() {
+    let dir = tmp("lsp-missing");
+    std::fs::write(
+        dir.join("config/settings.json"),
+        r#"{ "patina.lsp.servers": { "rust-analyzer": { "command": ["surely-missing-ra-patina"] } } }"#,
+    )
+    .unwrap();
+    let mut cfg = config(&dir);
+    cfg.no_lsp = false;
+    let mut h = H::with(dir.clone(), cfg);
+    h.open("b.rs");
+    h.open("src/lib.rs");
+    let notes: Vec<&String> = h
+        .shell
+        .lsp
+        .output
+        .iter()
+        .filter(|l| l.contains("surely-missing-ra-patina was not found"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", h.shell.lsp.output);
+    assert!(h.status().contains("not found"), "{}", h.status());
+    assert!(h.shell.lsp.servers.is_empty());
+}
+
+/// UI-thread cost of the language-server path per keystroke, with a real
+/// server (`docs/perf.md` "M8"). Run in release:
+/// `PATINA_LSP_BENCH=/path/to/crate/src/main.rs cargo test --release -p
+/// patina-workbench lsp_keystroke_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn lsp_keystroke_cost() {
+    let Some(file) = std::env::var_os("PATINA_LSP_BENCH").map(PathBuf::from) else {
+        return;
+    };
+    let project = file.parent().unwrap().parent().unwrap().to_path_buf();
+    for no_lsp in [true, false] {
+        let dir = tmp(if no_lsp { "bench-off" } else { "bench-on" });
+        if std::env::var_os("PATINA_LSP_BENCH_NOQS").is_some() {
+            std::fs::write(
+                dir.join("config/settings.json"),
+                r#"{"editor.quickSuggestions": false}"#,
+            )
+            .unwrap();
+        }
+        let cfg = ShellConfig {
+            folder: Some(project.clone()),
+            config_dir: Some(dir.join("config")),
+            state_dir: Some(dir.join("state")),
+            no_lsp,
+            ..Default::default()
+        };
+        let mut h = H::with(dir.clone(), cfg);
+        let g = h.shell.active_group;
+        h.shell.open_path(&mut h.ui, g, file.clone(), true);
+        h.pump();
+        if !no_lsp {
+            let t = Instant::now();
+            let mut quiet = Instant::now();
+            while t.elapsed() < Duration::from_secs(90) {
+                if let Ok(m) = h.rx.recv_timeout(Duration::from_millis(50)) {
+                    h.shell.message(&mut h.ui, m);
+                }
+                h.pump();
+                // Indexing reports progress after `initialize`: wait until
+                // it has been quiet for 3 s.
+                let ready = h.shell.lsp.servers.iter().any(|s| s.caps.is_some());
+                if !ready || !h.shell.lsp_status().is_empty() {
+                    quiet = Instant::now();
+                } else if quiet.elapsed() > Duration::from_secs(3) {
+                    break;
+                }
+            }
+            println!("server ready after {:.1} s", t.elapsed().as_secs_f64());
+        }
+        // Both runs with highlighting on (the first parse landed).
+        assert!(h.wait_for(|h| h.active_editor().syntax().is_some_and(|s| s.is_ready())));
+        h.key("ctrl+home");
+        let mut key_ms = Vec::new();
+        let mut reply_ms = Vec::new();
+        let mut frame_ms = Vec::new();
+        let mut shown = 0;
+        for i in 0..400 {
+            let ev = if i % 2 == 0 {
+                KeyEvent::character("x", Modifiers::NONE)
+            } else {
+                KeyEvent::named(NamedKey::Backspace, Modifiers::NONE)
+            };
+            let t = Instant::now();
+            if !h.shell.key(&mut h.ui, &ev) {
+                h.ui.dispatch(Event::Key(ev), &mut MonoMeasure);
+            }
+            for a in h.ui.take_actions() {
+                h.shell.action(&mut h.ui, a);
+            }
+            key_ms.push(t.elapsed().as_secs_f64() * 1e3);
+            // Answers that arrive within a frame or two.
+            let until = Instant::now() + Duration::from_millis(25);
+            while let Ok(m) =
+                h.rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                let lsp = matches!(m, ShellMsg::Lsp(_));
+                let t = Instant::now();
+                h.shell.message(&mut h.ui, m);
+                for a in h.ui.take_actions() {
+                    h.shell.action(&mut h.ui, a);
+                }
+                if lsp {
+                    reply_ms.push(t.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+            if h.shell.lsp.has_suggest() {
+                shown += 1;
+            }
+            let t = Instant::now();
+            h.ui.flush_posted(&mut MonoMeasure);
+            h.ui.layout(&mut MonoMeasure);
+            h.ui.paint(&mut MonoMeasure);
+            frame_ms.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        // With the list open: the reply (N items) and filtering keys.
+        let mut list_reply_ms = Vec::new();
+        let mut filter_ms = Vec::new();
+        let mut items = 0;
+        if !no_lsp {
+            h.key("ctrl+home");
+            h.key("down");
+            h.key("down");
+            h.key("end");
+            for _ in 0..20 {
+                h.key("enter");
+                h.pump();
+                let ev = KeyEvent::character("f", Modifiers::NONE);
+                if !h.shell.key(&mut h.ui, &ev) {
+                    h.ui.dispatch(Event::Key(ev), &mut MonoMeasure);
+                }
+                for a in h.ui.take_actions() {
+                    h.shell.action(&mut h.ui, a);
+                }
+                let until = Instant::now() + Duration::from_secs(5);
+                while !h.shell.lsp.has_suggest() && Instant::now() < until {
+                    if let Ok(m) = h.rx.recv_timeout(Duration::from_millis(20)) {
+                        let reply = matches!(&m, ShellMsg::Lsp(e) if matches!(e.event, patina_lsp::Event::Reply { .. }));
+                        let t = Instant::now();
+                        h.shell.message(&mut h.ui, m);
+                        if reply {
+                            list_reply_ms.push(t.elapsed().as_secs_f64() * 1e3);
+                        }
+                    }
+                }
+                items = items.max(h.shell.lsp.suggest.as_ref().map_or(0, |s| s.items.len()));
+                for c in ["1", "2"] {
+                    let ev = KeyEvent::character(c, Modifiers::NONE);
+                    let t = Instant::now();
+                    if !h.shell.key(&mut h.ui, &ev) {
+                        h.ui.dispatch(Event::Key(ev), &mut MonoMeasure);
+                    }
+                    for a in h.ui.take_actions() {
+                        h.shell.action(&mut h.ui, a);
+                    }
+                    filter_ms.push(t.elapsed().as_secs_f64() * 1e3);
+                }
+                h.key("escape");
+                h.key("ctrl+z");
+                h.key("ctrl+z");
+                h.key("ctrl+z");
+            }
+        }
+        let stats = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            if v.is_empty() {
+                return "-".to_owned();
+            }
+            let p = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+            format!(
+                "p50 {:.3} p99 {:.3} max {:.3} (n={})",
+                p(0.5),
+                p(0.99),
+                v[v.len() - 1],
+                v.len()
+            )
+        };
+        println!(
+            "lsp {}: key+actions {} | server messages {} | layout+paint (mono) {} | list shown after {shown} of 400 keys",
+            if no_lsp { "off" } else { "on" },
+            stats(&mut key_ms),
+            stats(&mut reply_ms),
+            stats(&mut frame_ms)
+        );
+        if !no_lsp {
+            println!(
+                "  completion reply with up to {items} items {} | filtering keys {}",
+                stats(&mut list_reply_ms),
+                stats(&mut filter_ms)
+            );
+        }
+        if std::env::var_os("PATINA_LSP_BENCH_LOG").is_some() {
+            for l in h.shell.lsp.output.iter().take(40) {
+                println!("  out: {l}");
+            }
+        }
+    }
 }

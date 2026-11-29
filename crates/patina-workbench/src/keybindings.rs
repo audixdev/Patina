@@ -443,6 +443,67 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("ctrl+shift+enter", "editor.action.insertLineBefore", ED_RW),
     ("ctrl+/", "editor.action.commentLine", ED_RW),
     ("alt+z", "editor.action.toggleWordWrap", ""),
+    // Last, so they win over the plain editor keys (Tab, Escape, arrows).
+    // --- language features (M8)
+    ("ctrl+space", "editor.action.triggerSuggest", ED_RW),
+    ("ctrl+i", "editor.action.triggerSuggest", ED_RW),
+    (
+        "down",
+        "selectNextSuggestion",
+        "suggestWidgetVisible && textInputFocus",
+    ),
+    (
+        "up",
+        "selectPrevSuggestion",
+        "suggestWidgetVisible && textInputFocus",
+    ),
+    (
+        "pagedown",
+        "selectNextPageSuggestion",
+        "suggestWidgetVisible && textInputFocus",
+    ),
+    (
+        "pageup",
+        "selectPrevPageSuggestion",
+        "suggestWidgetVisible && textInputFocus",
+    ),
+    (
+        "enter",
+        "acceptSelectedSuggestion",
+        "suggestWidgetVisible && textInputFocus && config.editor.acceptSuggestionOnEnter != off",
+    ),
+    (
+        "tab",
+        "jumpToNextSnippetPlaceholder",
+        "editorTextFocus && inSnippetMode",
+    ),
+    (
+        "tab",
+        "acceptSelectedSuggestion",
+        "suggestWidgetVisible && textInputFocus",
+    ),
+    ("escape", "leaveSnippet", "editorTextFocus && inSnippetMode"),
+    ("escape", "editor.action.hideHover", "editorHoverVisible"),
+    (
+        "escape",
+        "hideSuggestWidget",
+        "suggestWidgetVisible && textInputFocus",
+    ),
+    ("ctrl+k ctrl+i", "editor.action.showHover", ED),
+    ("f12", "editor.action.revealDefinition", "editorTextFocus"),
+    ("f8", "editor.action.marker.nextInFiles", "editorFocus"),
+    (
+        "shift+f8",
+        "editor.action.marker.prevInFiles",
+        "editorFocus",
+    ),
+    ("alt+f8", "editor.action.marker.next", "editorFocus"),
+    ("shift+alt+f8", "editor.action.marker.prev", "editorFocus"),
+    (
+        "ctrl+shift+o",
+        "workbench.action.gotoSymbol",
+        "editorIsOpen",
+    ),
 ];
 
 #[cfg(test)]

@@ -25,6 +25,7 @@ Development:
       --bench-scroll <N>    Jump 1.37 pages per frame N times, print frame
                             timings and exit
       --wrap                Turn on soft wrap (overrides editor.wordWrap)
+      --no-lsp              Start no language servers (overrides patina.lsp.enabled)
       --command <CMD>       Run a command after startup (repeatable), e.g.
                             `actions.find` or, with JSON arguments,
                             'workbench.action.findInFiles {\"query\":\"fn\"}'
@@ -45,6 +46,7 @@ pub struct Args {
     pub startup_report: bool,
     pub bench: Option<(Bench, usize)>,
     pub wrap: bool,
+    pub no_lsp: bool,
     /// `--command`: command IDs with optional JSON arguments.
     pub commands: Vec<String>,
 }
@@ -95,6 +97,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, CliErro
             }
             "--startup-report" => out.startup_report = true,
             "--wrap" => out.wrap = true,
+            "--no-lsp" => out.no_lsp = true,
             "--command" => {
                 let v = it
                     .next()

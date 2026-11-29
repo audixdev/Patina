@@ -51,6 +51,7 @@ use std::time::{Duration, Instant};
 mod files;
 mod find_bar;
 mod language;
+mod lsp;
 mod quick_open;
 mod search_view;
 
@@ -62,6 +63,8 @@ pub struct ShellConfig {
     pub file: Option<PathBuf>,
     /// `--wrap`: soft wrap on, whatever the settings say.
     pub wrap: bool,
+    /// `--no-lsp`: start no language servers.
+    pub no_lsp: bool,
     /// Patina's config directory (settings.json, keybindings.json).
     pub config_dir: Option<PathBuf>,
     /// The state directory (layout per workspace, recent commands).
@@ -114,6 +117,8 @@ pub enum ShellMsg {
         results: Vec<(PathBuf, Result<usize, String>)>,
         in_editors: usize,
     },
+    /// A language server event (M8).
+    Lsp(Box<patina_lsp::ServerEvent>),
 }
 
 /// A file read on the loader thread.
@@ -274,6 +279,8 @@ enum PaletteMode {
     NewFile(PathBuf),
     NewFolder(PathBuf),
     Rename(PathBuf),
+    /// Go to Symbol in Editor (Ctrl+Shift+O) for this document.
+    Symbols(u64),
 }
 
 impl PaletteMode {
@@ -356,6 +363,8 @@ struct Ids {
     status_encoding: Option<WidgetId>,
     status_eol: Option<WidgetId>,
     status_lang: Option<WidgetId>,
+    status_problems: Option<WidgetId>,
+    status_lsp: Option<WidgetId>,
     palette: Option<WidgetId>,
     palette_input: Option<WidgetId>,
     palette_list: Option<WidgetId>,
@@ -402,6 +411,7 @@ pub struct Shell {
     explorer_context: Option<PathBuf>,
     /// Select this path in the explorer once its row exists.
     pending_reveal: Option<PathBuf>,
+    lsp: lsp::LspState,
 }
 
 /// A file's modification time, if readable.
@@ -514,6 +524,7 @@ impl Shell {
             watcher: None,
             explorer_context: None,
             pending_reveal: None,
+            lsp: Default::default(),
         };
         s.index_keys();
         s
@@ -735,7 +746,7 @@ impl Shell {
             Some(0),
         );
         self.ids.panel_tabs = Some(ui.add_to(panel, ptabs));
-        for (_, _, empty) in PANEL_VIEWS {
+        for (id, _, empty) in PANEL_VIEWS {
             let v = ui.add_to(
                 panel,
                 Container::column().with_style(|st| {
@@ -743,7 +754,21 @@ impl Shell {
                     st.padding = pad(s.lg, s.md);
                 }),
             );
-            ui.add_to(v, Label::new(*empty).muted().wrap());
+            let e = ui.add_to(v, Label::new(*empty).muted().wrap());
+            match *id {
+                "workbench.panel.markers" => {
+                    self.lsp.ids.problems_empty = Some(e);
+                    let t = ui.add_to(v, Tree::new("Problems", lsp::problems_model()));
+                    ui.set_hidden(t, true);
+                    self.lsp.ids.problems_tree = Some(t);
+                }
+                "workbench.panel.output" => {
+                    ui.set_hidden(e, true);
+                    self.lsp.ids.output_list =
+                        Some(ui.add_to(v, VirtualList::new("Output", lsp::Lines2(Vec::new()))));
+                }
+                _ => {}
+            }
             self.ids.panel_views.push(v);
         }
 
@@ -763,9 +788,20 @@ impl Shell {
                 }),
         );
         self.ids.status = Some(status);
+        let left = ui.add_to(
+            status,
+            Container::row().with_style(|st| {
+                st.gap = gap(s.lg);
+                st.align_items = taffy::AlignItems::CENTER;
+                st.min_size = zero_min();
+                st.flex_shrink = 1.0;
+            }),
+        );
+        self.ids.status_problems =
+            Some(ui.add_to(left, Label::new("").role(TextRole::Caption).muted()));
         self.ids.status_left = Some(
             ui.add_to(
-                status,
+                left,
                 Label::new(self.folder_name())
                     .role(TextRole::Caption)
                     .muted(),
@@ -782,6 +818,7 @@ impl Shell {
         let item = |ui: &mut Ui, text: &str| {
             Some(ui.add_to(right, Label::new(text).role(TextRole::Caption).muted()))
         };
+        self.ids.status_lsp = item(ui, "");
         self.ids.status_pos = item(ui, "");
         self.ids.status_indent = item(ui, "");
         self.ids.status_encoding = item(ui, "");
@@ -825,6 +862,66 @@ impl Shell {
         ));
         self.ids.palette = Some(palette);
         ui.set_hidden(palette, true);
+
+        // Completion list and hover (non-modal: the editor keeps the
+        // pointer and the keyboard).
+        let frame_style = |c: Container| {
+            c.background(|c| c.surface_raised)
+                .radius(t.radii.sm)
+                .separators(Sides {
+                    top: true,
+                    right: true,
+                    bottom: true,
+                    left: true,
+                })
+        };
+        let suggest = ui.add_to(
+            root,
+            Popup::non_modal("Suggestions", Anchor::At(patina_ui::geom::Point::ZERO)),
+        );
+        let sframe = ui.add_to(
+            suggest,
+            frame_style(Container::column()).with_style(|st| {
+                st.size.width = Dimension::length(440.0);
+                st.padding = pad(s.xxs, s.xxs);
+            }),
+        );
+        self.lsp.ids.suggest_list = Some(ui.add_to(
+            sframe,
+            VirtualList::new("Suggestions", Rows(Vec::new())).with_style(|st| {
+                st.flex_grow = 0.0;
+                st.flex_basis = Dimension::auto();
+                st.size.height = Dimension::length(200.0);
+            }),
+        ));
+        let sdoc = ui.add_to(
+            sframe,
+            Label::new("").wrap().muted().with_style(|st| {
+                st.padding = pad(s.sm, s.xs);
+                st.max_size.height = taffy::LengthPercentageAuto::length(180.0);
+            }),
+        );
+        ui.set_hidden(sdoc, true);
+        self.lsp.ids.suggest_doc = Some(sdoc);
+        self.lsp.ids.suggest_popup = Some(suggest);
+        ui.set_hidden(suggest, true);
+
+        let hover = ui.add_to(
+            root,
+            Popup::non_modal("Hover", Anchor::At(patina_ui::geom::Point::ZERO)),
+        );
+        let hframe = ui.add_to(
+            hover,
+            frame_style(Container::column()).with_style(|st| {
+                st.max_size.width = taffy::LengthPercentageAuto::length(560.0);
+                st.max_size.height = taffy::LengthPercentageAuto::length(320.0);
+                st.padding = pad(s.md, s.sm);
+            }),
+        );
+        self.lsp.ids.hover_label =
+            Some(ui.add_to(hframe, Label::new("").role(TextRole::Code).wrap()));
+        self.lsp.ids.hover_popup = Some(hover);
+        ui.set_hidden(hover, true);
     }
 
     fn add_group(&mut self, ui: &mut Ui, at: usize, weight: f32) -> usize {
@@ -941,16 +1038,19 @@ impl Shell {
         let indent = self.indent();
         let wrap = self.wrap_on();
         let sel = self.settings.bool("editor.selectionClipboard");
+        let hover = self.hover_delay();
         for g in &self.groups {
             for d in &g.docs {
                 ui.update::<EditorView, _>(d.view, |v| {
                     v.set_indent(indent);
                     v.set_word_wrap(wrap);
                     v.selection_clipboard = sel && cfg!(target_os = "linux");
+                    v.hover_delay = hover;
                 });
                 ui.request_paint(d.view);
             }
         }
+        self.lsp_apply_settings();
         // `files.associations` may have changed.
         for g in 0..self.groups.len() {
             for i in 0..self.groups[g].docs.len() {
@@ -1010,7 +1110,18 @@ impl Shell {
         v.selection_clipboard =
             self.settings.bool("editor.selectionClipboard") && cfg!(target_os = "linux");
         v.set_label(label);
+        v.hover_delay = self.hover_delay();
         v
+    }
+
+    /// `editor.hover.enabled` / `editor.hover.delay`.
+    fn hover_delay(&self) -> Option<Duration> {
+        let on = self
+            .settings
+            .get("editor.hover.enabled")
+            .and_then(Json::as_bool)
+            .unwrap_or(true);
+        on.then(|| Duration::from_millis(self.settings.int("editor.hover.delay").max(0) as u64))
     }
 
     fn new_line_ending(&self) -> LineEnding {
@@ -1233,6 +1344,7 @@ impl Shell {
         }
         self.editor.set(self.active_view());
         self.update_title(ui);
+        self.lsp_reconcile(ui);
     }
 
     fn update_title(&self, ui: &mut Ui) {
@@ -1562,6 +1674,8 @@ impl Shell {
             ))
         });
         let (pos, indent, enc, eol, lang) = info.unwrap_or_default();
+        set(ui, self.ids.status_problems, self.lsp.summary.clone());
+        set(ui, self.ids.status_lsp, self.lsp_status());
         set(ui, self.ids.status_lang, lang);
         set(ui, self.ids.status_pos, pos);
         set(ui, self.ids.status_indent, indent);
@@ -1697,6 +1811,11 @@ impl Shell {
             PaletteMode::Commands => ("Type the name of a command".to_owned(), String::new()),
             PaletteMode::Themes => ("Select Color Theme".to_owned(), String::new()),
             PaletteMode::Languages => ("Select Language Mode".to_owned(), String::new()),
+            PaletteMode::Symbols(_) => (
+                "Go to symbol in editor (results appear when the language server answers)"
+                    .to_owned(),
+                String::new(),
+            ),
             PaletteMode::Import(_) => ("Import from".to_owned(), String::new()),
             PaletteMode::Files => (
                 "Search files by name (append :line to go to a line, or type : alone)".to_owned(),
@@ -1782,6 +1901,7 @@ impl Shell {
         let file_rows = match &self.palette {
             Some((PaletteMode::Files, _, _)) => Some(self.quick_rows(ui, &query)),
             Some((PaletteMode::Languages, _, _)) => Some(self.language_rows(ui, &query)),
+            Some((PaletteMode::Symbols(_), _, _)) => Some(self.symbol_rows(&query)),
             _ => None,
         };
         let Some((mode, rows, _)) = &mut self.palette else {
@@ -1849,7 +1969,7 @@ impl Shell {
                     positions: Vec::new(),
                 })
                 .collect(),
-            PaletteMode::Files => file_rows.unwrap_or_default(),
+            PaletteMode::Files | PaletteMode::Symbols(_) => file_rows.unwrap_or_default(),
             PaletteMode::SaveAs(_)
             | PaletteMode::NewFile(_)
             | PaletteMode::NewFolder(_)
@@ -1963,6 +2083,11 @@ impl Shell {
             PaletteMode::Languages => self.set_language_mode(ui, &row.id),
             PaletteMode::Import(_) => self.import_from(ui, &PathBuf::from(&row.id)),
             PaletteMode::Files => self.quick_accept(ui, &row, &query),
+            PaletteMode::Symbols(doc) => {
+                if let Ok(i) = row.id.parse::<usize>() {
+                    self.lsp_goto_symbol(ui, i, doc);
+                }
+            }
             PaletteMode::SaveAs(_)
             | PaletteMode::NewFile(_)
             | PaletteMode::NewFolder(_)
@@ -2222,7 +2347,47 @@ impl Shell {
                 self.show_panel_view(ui, "workbench.panel.markers", false)
             }
             "workbench.action.output.toggleOutput" => {
-                self.show_panel_view(ui, "workbench.panel.output", true)
+                self.show_panel_view(ui, "workbench.panel.output", true);
+                self.lsp_refresh_output(ui);
+            }
+            "editor.action.triggerSuggest" => {
+                if let Some(v) = self.active_view() {
+                    self.lsp_request_completion(ui, v, patina_lsp::CompletionTrigger::Invoked);
+                }
+            }
+            "selectNextSuggestion" => self.lsp_suggest_move(ui, 1),
+            "selectPrevSuggestion" => self.lsp_suggest_move(ui, -1),
+            "selectNextPageSuggestion" => self.lsp_suggest_move(ui, 10),
+            "selectPrevPageSuggestion" => self.lsp_suggest_move(ui, -10),
+            "acceptSelectedSuggestion" => self.lsp_accept_suggest(ui, None),
+            "hideSuggestWidget" => self.lsp_hide_suggest(ui),
+            "jumpToNextSnippetPlaceholder" => {
+                self.lsp_next_snippet_stop(ui);
+            }
+            "leaveSnippet" => self.lsp_leave_snippet(ui),
+            "editor.action.showHover" => self.lsp_hover_at_caret(ui),
+            "editor.action.hideHover" => self.lsp_hide_hover(ui),
+            "editor.action.revealDefinition" | "editor.action.goToDeclaration" => {
+                self.lsp_goto_definition(ui)
+            }
+            "editor.action.marker.next" => self.lsp_next_problem(ui, true, false),
+            "editor.action.marker.prev" => self.lsp_next_problem(ui, false, false),
+            "editor.action.marker.nextInFiles" => self.lsp_next_problem(ui, true, true),
+            "editor.action.marker.prevInFiles" => self.lsp_next_problem(ui, false, true),
+            "workbench.action.gotoSymbol" => {
+                let doc = self.active_doc().map(|d| d.id);
+                match doc {
+                    Some(doc) if self.lsp_request_symbols(ui) => {
+                        self.open_palette(ui, PaletteMode::Symbols(doc));
+                    }
+                    _ => self
+                        .set_message(ui, "No language server provides symbols for this document"),
+                }
+            }
+            "patina.lsp.restart" => self.lsp_restart(ui),
+            "patina.lsp.showOutput" => {
+                self.show_panel_view(ui, "workbench.panel.output", false);
+                self.lsp_refresh_output(ui);
             }
             "workbench.action.splitEditor" | "workbench.action.splitEditorRight" => {
                 self.split(ui, false)
@@ -2592,6 +2757,9 @@ impl Shell {
         }
         self.find_context(ui, &mut c);
         self.search_context(ui, &mut c);
+        c.set("suggestWidgetVisible", self.lsp.has_suggest());
+        c.set("inSnippetMode", self.lsp.in_snippet());
+        c.set("editorHoverVisible", self.lsp_hover_visible());
         for k in self.settings.keys() {
             let v = match self.settings.get(&k) {
                 Some(Json::Bool(b)) => Value::Bool(*b),
@@ -2827,7 +2995,10 @@ impl App for Shell {
                 return;
             }
         }
-        if self.find_action(ui, &action) || self.search_action(ui, &action) {
+        if self.find_action(ui, &action)
+            || self.search_action(ui, &action)
+            || self.lsp_action(ui, &action)
+        {
             return;
         }
         // Explorer.
@@ -2897,8 +3068,15 @@ impl App for Shell {
                         self.update_status(ui);
                     }
                     self.after_change(ui, src);
+                    self.lsp_after_change(ui, src, action.kind == ActionKind::TextChanged);
+                }
+                ActionKind::PointerRested | ActionKind::HoverEnded => {
+                    self.lsp_editor_pointer(ui, src, &action.kind);
                 }
                 ActionKind::Focused => {
+                    if self.lsp.has_suggest() {
+                        self.lsp_hide_suggest(ui);
+                    }
                     if let Some((g, _)) = self.find_view(src)
                         && g != self.active_group
                     {
@@ -2926,6 +3104,7 @@ impl App for Shell {
                 }
             }
             ShellMsg::Files { index, took } => self.files_listed(ui, index, took),
+            ShellMsg::Lsp(e) => self.lsp_event(ui, *e),
             ShellMsg::FsChanged(c) => self.fs_changed(ui, c),
             ShellMsg::Reloaded { doc, result } => self.reloaded(ui, doc, result),
             ShellMsg::SearchBatch { generation, files } => self.search_batch(ui, generation, files),
@@ -3003,6 +3182,8 @@ impl App for Shell {
                                 v.request_reveal();
                             });
                         }
+                        let doc_id = self.groups[g].docs[i].id;
+                        self.lsp_loaded(ui, doc_id, view);
                         let wanted = std::mem::take(&mut self.groups[g].docs[i].focus_on_load);
                         if wanted
                             && g == self.active_group
@@ -3041,6 +3222,8 @@ impl App for Shell {
                         if let Some((g, i)) = found {
                             self.groups[g].docs[i].mtime = mtime_of(&path);
                         }
+                        self.lsp_flush_all(ui);
+                        self.lsp_saved(&path);
                         let mut saved = None;
                         if let Some((g, i)) = found {
                             let view = self.groups[g].docs[i].view;
@@ -3147,6 +3330,7 @@ impl App for Shell {
 
     fn exiting(&mut self, ui: &mut Ui) {
         self.save_state(ui);
+        self.lsp_shutdown();
     }
 }
 

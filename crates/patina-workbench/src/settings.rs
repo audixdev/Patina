@@ -25,6 +25,8 @@ pub enum Kind {
     GlobMap,
     /// An object of string → string (`files.associations`).
     StrMap,
+    /// Any JSON object.
+    Object,
 }
 
 #[derive(Clone, Debug)]
@@ -45,6 +47,7 @@ impl Schema {
             (Kind::Str, Value::String(_)) => true,
             (Kind::GlobMap, Value::Object(m)) => m.values().all(Value::is_boolean),
             (Kind::StrMap, Value::Object(m)) => m.values().all(Value::is_string),
+            (Kind::Object, Value::Object(_)) => true,
             // Accept any string for enums whose values VS Code extends
             // (themes): only `workbench.colorTheme` is open-ended.
             (Kind::Enum(vals), Value::String(s)) => {
@@ -165,6 +168,48 @@ pub fn core_schema() -> Vec<Schema> {
             kind: Kind::Enum(&["never", "always", "selection"]),
             default: json!("always"),
             description: "Fill the find field from the selection (or the word at the caret with `always`).",
+        },
+        Schema {
+            key: "patina.lsp.enabled",
+            kind: Kind::Bool,
+            default: json!(true),
+            description: "Start language servers for open files (found on PATH or configured in `patina.lsp.servers`; never downloaded).",
+        },
+        Schema {
+            key: "patina.lsp.servers",
+            kind: Kind::Object,
+            default: json!({}),
+            description: "Language servers by name: `command` (list), `languages`, `enabled`, `rootMarkers`, `initializationOptions`, `settings`, `env`. Overrides or adds to the built-in list (rust-analyzer, clangd, gopls, pyright, typescript-language-server, …).",
+        },
+        Schema {
+            key: "editor.hover.enabled",
+            kind: Kind::Bool,
+            default: json!(true),
+            description: "Show hovers (language server information, diagnostics) when the pointer rests over text.",
+        },
+        Schema {
+            key: "editor.hover.delay",
+            kind: Kind::Int { min: 0, max: 10000 },
+            default: json!(300),
+            description: "Milliseconds the pointer rests before a hover shows.",
+        },
+        Schema {
+            key: "editor.suggestOnTriggerCharacters",
+            kind: Kind::Bool,
+            default: json!(true),
+            description: "Ask for completions when typing a trigger character (such as `.`).",
+        },
+        Schema {
+            key: "editor.suggest.insertMode",
+            kind: Kind::Enum(&["insert", "replace"]),
+            default: json!("insert"),
+            description: "Accepting a completion inserts it before the rest of the word (`insert`) or replaces the word (`replace`).",
+        },
+        Schema {
+            key: "editor.acceptSuggestionOnEnter",
+            kind: Kind::Enum(&["on", "smart", "off"]),
+            default: json!("on"),
+            description: "Enter accepts the selected completion (`smart` is treated as `on`).",
         },
         Schema {
             key: "files.eol",
@@ -338,6 +383,16 @@ impl Settings {
 
     pub fn str(&self, key: &str) -> &str {
         self.get(key).and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// User settings with workspace settings over them (what language
+    /// servers see through `workspace/configuration`).
+    pub fn merged(&self) -> Map<String, Value> {
+        let mut m = self.user.clone();
+        for (k, v) in &self.workspace {
+            m.insert(k.clone(), v.clone());
+        }
+        m
     }
 
     /// Every key with a value in some scope, for `config.*` context keys.

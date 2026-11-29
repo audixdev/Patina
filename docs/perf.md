@@ -22,6 +22,16 @@ for every number.
 | Open + scroll 100 MB file | no freeze | Load 173 ms off the UI thread; window shown first. Worst-case page-jump scroll p99 7.8 ms/frame | Met for the spike |
 | Lazy extension host | starts only on activation | Verified: no process until the first command; 28–30 ms to ready | Met |
 
+M8 update: language servers add **~0.005 ms** of UI-thread work per
+keystroke (sync + completion request; p50 0.033 → 0.035 ms for key
+handling, headless, with rust-analyzer attached to a 10k-line file).
+Handling a 10,229-item completion reply costs **3.7 ms worst case** on
+the UI thread (was 7.4 ms before capping the list at the best 500 and
+scoring each item once); filtering an open list per key 0.14 ms p50,
+1.2 ms max. Every server call is asynchronous. The GUI keystroke → GPU
+bench could **not** be run (the session was locked: the compositor gave
+no frames), so the budget is not re-confirmed end to end. See "M8".
+
 M7 update: syntax highlighting adds **0.19 ms** of UI-thread work per
 keystroke in a 12k-line Rust file (tree edits + highlight query over the
 visible 60 lines, headless criterion bench; the editor also queries the
@@ -54,6 +64,77 @@ Linux default (decision D5)**, cold start to first presented frame 81 ms
 p50 (**met**; Vulkan, now only a fallback, 198 ms); idle RSS 127–129 MiB
 (met), idle CPU 0 ticks in 10 s. Details in "M3: the `patina` binary opens
 a window".
+
+## M8: language servers (2026-11-29)
+
+Machine A, uncommitted working tree on `54491d9`, release profile,
+rust-analyzer 2026-06-01 (from `nix-shell`). **Headless only**: the
+desktop session was locked, so `patina --bench-type` opened a window
+that never got a frame callback; no GUI numbers this milestone.
+
+### A real server through the client (`lsp-probe`)
+
+`cargo run -p patina-lsp --example lsp-probe -- crates/patina-lsp/src/client.rs rust 'self.lines('`
+(debug build of the probe; the server does the work):
+
+| Step | First | Second |
+|---|---|---|
+| `initialize` → `initialized` | 25 ms | |
+| First diagnostics (rust-analyzer loads the workspace, `cargo metadata`, indexing) | 38 s (cold; first run on this tree) | |
+| Hover | 687 ms (answered "content modified" while indexing) | 59 ms |
+| Completion (238 items) | 995 ms | 128 ms |
+| Definition | 8.3 ms | 2.8 ms |
+| Document symbols (115) | 69 ms | 20 ms |
+| Shutdown | 2.0 s (busy server: waits 1.5 s for the reply, then `exit`) | |
+
+UTF-8 positions were negotiated (no UTF-16 conversion needed).
+
+### UI-thread cost (`lsp_keystroke_cost`, headless)
+
+`PATINA_LSP_BENCH=<crate>/src/main.rs cargo test --release -p
+patina-workbench lsp_keystroke_cost -- --ignored --nocapture`. A
+generated 10,000-line Rust crate (`fn f{i}(x: u32) -> u32 { … }`).
+Real `Ui` on `MonoMeasure` (no shaping, no GPU), the shell's message
+loop driven by hand. 400 keys alternating `x` / Backspace at the start
+of the file, 25 ms between keys (every `x` asks for completions; the
+next key cancels a request still running, so lists rarely open);
+highlighting on in both runs.
+
+| | LSP off (`no_lsp`) | rust-analyzer |
+|---|---|---|
+| Key handling incl. actions (sync, completion request) | p50 0.033 ms, p99 0.12 ms | p50 0.035 ms, p99 0.17 ms |
+| Layout + paint (mono, with highlighting) | p50 1.45 ms, p99 3.6 ms | p50 1.52 ms, p99 4.3 ms (rust-analyzer busy on other cores) |
+
+With the list open (20 rounds: Enter, `f`, wait for the list, `1`, `2`):
+
+| | Time |
+|---|---|
+| Completion reply with 10,229 items (filter, sort, rows) | p99/max **3.7 ms** (7.4 ms before keeping only the best 500 rows and scoring each item once) |
+| Filtering key with the list open | p50 0.14 ms, max 1.2 ms |
+
+Position conversion, edit merging and JSON happen on the client thread.
+The remaining reply cost is scoring all items and dropping the old list
+(each item keeps the server's JSON for `completionItem/resolve`); moving
+filtering to a worker is an option if large lists matter.
+
+### Found on the way: first parse starved by typing (M7, fixed)
+
+The first measurements showed paint 4× slower with LSP on. The cause was
+the baseline: typing every 25 ms right after opening the file, the
+syntax worker cancelled the **first** full parse (110 ms here) for every
+newer edit and never finished, so the file stayed uncolored for the
+whole 10 s run. Fixed in `crates/patina-syntax/src/worker.rs` (a parse
+without a previous tree is never cancelled); regression test
+`edits_during_the_first_parse_do_not_starve_it` (fails before the fix).
+
+### Not measured
+
+Keystroke → GPU done p99 with completion lists showing, startup and
+idle RSS/CPU with a server running (idle with rust-analyzer: our
+process should stay at 0 ticks, the server's own RSS is separate and
+large: rust-analyzer is typically hundreds of MB). Commands:
+`target/release/patina --bench-type 1000 <10k-line .rs in a Cargo
+project>` with and without `--no-lsp`.
 
 ## M7: syntax and themes (2026-11-29)
 

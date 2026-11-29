@@ -16,6 +16,7 @@ patina-text.workspace = true
 tracing.workspace = true
 patina-workspace.workspace = true
 patina-lsp.workspace = true
+ropey.workspace = true
 patina-terminal.workspace = true
 patina-theme.workspace = true
 serde.workspace = true
@@ -25,3 +26,6 @@ regex.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+patina-rpc.workspace = true

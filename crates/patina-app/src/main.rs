@@ -98,6 +98,7 @@ fn main() -> ExitCode {
         folder,
         file,
         wrap: args.wrap,
+        no_lsp: args.no_lsp,
         config_dir: Some(paths.config.clone()),
         state_dir: Some(paths.state.clone()),
         // Benchmarks start from the default layout, not the saved one.
