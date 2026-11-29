@@ -246,8 +246,13 @@ fn run(rx: Receiver<Job>) {
             let t = Instant::now();
             let version = job.version;
             let latest = job.latest.clone();
+            // A first parse has nothing to continue from: cancelling it for
+            // every newer edit would starve highlighting while someone
+            // types faster than one full parse. Let it finish; the next
+            // job edits its tree.
+            let first = state.is_none();
             let mut cancel = |_: &tree_sitter::ParseState| {
-                if latest.load(Ordering::Relaxed) > version {
+                if !first && latest.load(Ordering::Relaxed) > version {
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())

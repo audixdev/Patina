@@ -358,3 +358,31 @@ fn many_carets_typing_reparses_everything() {
         f.highlight_lines(b.rope(), all)
     );
 }
+
+#[test]
+fn edits_during_the_first_parse_do_not_starve_it() {
+    // A file big enough that its first parse takes a while.
+    let mut text = String::new();
+    for i in 0..20_000 {
+        text.push_str(&format!("pub fn f{i}(x: u32) -> u32 {{ x + {i} }}\n"));
+    }
+    let mut b = Buffer::from_str(&text);
+    let mut s = Syntax::new(lang("a.rs"), b.rope(), noop()).unwrap();
+    // Keep editing every 2 ms, faster than a full parse.
+    let t = std::time::Instant::now();
+    let mut ready = false;
+    for i in 0..2000 {
+        if i % 2 == 0 {
+            b.insert(0, "x");
+        } else {
+            b.remove(0..1);
+        }
+        s.edit(b.take_text_edits(), b.rope());
+        std::thread::sleep(Duration::from_millis(2));
+        if s.poll() || s.is_ready() {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "no parse landed within {:?} of edits", t.elapsed());
+}
