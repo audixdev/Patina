@@ -68,6 +68,11 @@ Known pitfalls:
   shape the first frame's text with cold font faces on the UI thread.
 - Some hosts export `NIX_LDFLAGS=-L/usr/lib` (FHS glibc). `shell.nix`
   strips it; without that, binaries link against the wrong glibc.
+- Keys reach the workbench's keybinding engine first (`App::key`); widgets
+  only see keys no rule claims. Editors in the workbench run with
+  `builtin_keymap = false` and get `Event::Command`s. Application code
+  that changes focus or sends commands uses `Ui::focus_later` /
+  `Ui::post`, so widgets get the real text measurer, not `MonoMeasure`.
 
 Repository layout:
 - `crates/` — Rust workspace crates. Dependency direction (see
@@ -86,6 +91,9 @@ Repository layout:
   (`manual-tests.md`).
 
 Runtime directories: XDG on Linux (`~/.config/patina`, `~/.local/state/patina/logs`, …).
+Settings and keybindings: `<config>/settings.json` and `keybindings.json`
+(VS Code format, JSONC); workspace settings in `<folder>/.vscode/settings.json`;
+the layout per workspace in `<state>/workspaces/`.
 Set `PATINA_HOME=<dir>` to keep everything under one directory; use it in
 tests and when running the binary from agents, so real user dirs stay
 untouched.

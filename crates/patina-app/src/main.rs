@@ -92,14 +92,22 @@ fn main() -> ExitCode {
     };
 
     let report = args.startup_report;
+    // Settings, keybindings and the saved layout (small files, read before
+    // the window opens so the first frame has the right theme).
+    let shell = Shell::new(ShellConfig {
+        folder,
+        file,
+        wrap: args.wrap,
+        config_dir: Some(paths.config.clone()),
+        state_dir: Some(paths.state.clone()),
+        // Benchmarks start from the default layout, not the saved one.
+        fresh_layout: args.bench.is_some(),
+    });
     let mut opts = RunOptions::new(title);
     opts.gpu = gpu;
     opts.fonts = Some(fonts);
     opts.started = t0;
-    // Until settings exist (M5): PATINA_THEME=light|dark.
-    if std::env::var("PATINA_THEME").is_ok_and(|t| t.eq_ignore_ascii_case("light")) {
-        opts.theme = ui::theme::Theme::verdigris_light();
-    }
+    opts.theme = shell.theme();
     opts.exit_after_first_frame = report;
     opts.on_first_frame = Some(Box::new(move |r| {
         // Remember a backend only when the default failed, so the failed
@@ -127,11 +135,6 @@ fn main() -> ExitCode {
             println!("startup_ready_epoch_ns={}", epoch_ns());
         }
     }));
-    let shell = Shell::new(ShellConfig {
-        folder,
-        file,
-        wrap: args.wrap,
-    });
     if let Some((kind, n)) = args.bench {
         let kind = match kind {
             cli::Bench::Type => EditorBench::Type,

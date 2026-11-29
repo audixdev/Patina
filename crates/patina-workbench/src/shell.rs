@@ -1,35 +1,87 @@
-//! Preview shell (pre-M5): a side bar with the folder's files, an editor
-//! (M4) and a status bar. Replaced by the real workbench layout in M5.
+//! The workbench shell (M5): activity bar, side bar (explorer), editor
+//! groups with tabs (split, drag between groups), bottom panel, status bar,
+//! the command palette, the keybinding engine and settings.
+//!
+//! Widget tree:
+//!
+//! ```text
+//! root (column)
+//! ├─ body (row)
+//! │  ├─ activity bar
+//! │  └─ outer split [side bar | main split [editor groups split | panel]]
+//! ├─ status bar
+//! └─ popups (palette, menus), hidden when closed
+//! ```
+//!
+//! Every editor tab owns an `EditorView`; only the active one in a group
+//! is shown. Split Editor copies the document into the new group (a model
+//! shared between groups comes later; see `docs/handoff.md`).
 
+use crate::activity::{ACTIVITY_W, ActivityButton};
+use crate::commands::{PaletteItem, Registry};
+use crate::explorer::{Entry, Explorer};
+use crate::keybindings::{Keymap, Resolution};
+use crate::keys::KeyPress;
+use crate::settings::{self, Settings};
+use crate::state::{self, GlobalState, GroupState, LayoutState};
+use crate::when::{Context, Value};
 use patina_editor::EditorView;
-use patina_text::io::{LoadOptions, load};
-use patina_text::{Buffer, Editor};
+use patina_text::io::{LoadOptions, TextEncoding, load, save};
+use patina_text::{Buffer, Editor, IndentStyle, LineEnding};
 use patina_ui::event::{Event, KeyEvent, Modifiers, NamedKey, ScrollPhase};
 use patina_ui::taffy::{self, Dimension, LengthPercentage};
-use patina_ui::widgets::ListModel;
-use patina_ui::widgets::{Button, Container, Label, Sides, TextRole, VirtualList};
+use patina_ui::theme::Theme;
+use patina_ui::widgets::{
+    Anchor, Axis, Container, Label, ListModel, Menu, MenuItem, Popup, Sides, Split, Tab, TabBar,
+    TextInput, TextRole, Track, Tree, VirtualList,
+};
 use patina_ui::{Action, ActionKind, App, Bench, Icon, Proxy, Ui, WidgetId};
+use serde_json::Value as Json;
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default)]
 pub struct ShellConfig {
-    /// Folder shown in the side bar (the opened folder, or a file's parent).
+    /// The opened folder (or a file's parent).
     pub folder: Option<PathBuf>,
     /// File opened in the editor at startup.
     pub file: Option<PathBuf>,
-    /// Soft wrap on (until settings exist, M5).
+    /// `--wrap`: soft wrap on, whatever the settings say.
     pub wrap: bool,
+    /// Patina's config directory (settings.json, keybindings.json).
+    pub config_dir: Option<PathBuf>,
+    /// The state directory (layout per workspace, recent commands).
+    pub state_dir: Option<PathBuf>,
+    /// Start with the default layout instead of the saved one (benches).
+    pub fresh_layout: bool,
 }
 
 pub enum ShellMsg {
-    /// Directory entries, read on a background thread.
-    Entries(Vec<String>),
-    /// A file finished loading (or failed), with the time it took.
-    Loaded(PathBuf, Result<Box<Editor>, String>, Duration),
+    Dir(PathBuf, Result<Vec<Entry>, String>),
+    Loaded {
+        doc: u64,
+        path: PathBuf,
+        result: Result<Box<Loaded>, String>,
+        took: Duration,
+    },
+    Saved {
+        doc: u64,
+        path: PathBuf,
+        revision: u64,
+        result: Result<(), String>,
+    },
+}
+
+/// A file read on the loader thread.
+pub struct Loaded {
+    editor: Editor,
+    encoding: TextEncoding,
+    read_only: bool,
+    lossy: bool,
 }
 
 /// Built-in benchmarks (`patina --bench-type N` / `--bench-scroll N`).
@@ -42,58 +94,375 @@ pub enum EditorBench {
     Scroll,
 }
 
-/// Directory entries; folders end with `/` (shown with a folder icon).
-struct DirEntries(Vec<String>);
+struct Doc {
+    id: u64,
+    view: WidgetId,
+    path: Option<PathBuf>,
+    /// `Untitled-N` for new files.
+    untitled: Option<usize>,
+    encoding: TextEncoding,
+    read_only: bool,
+    lossy: bool,
+    loading: bool,
+    saving: bool,
+    /// Focus the editor when its file has loaded.
+    focus_on_load: bool,
+    /// The dirty state the tab shows (to refresh tabs only on change).
+    shown_dirty: bool,
+}
 
-impl ListModel for DirEntries {
+fn doc_title(path: Option<&Path>, untitled: Option<usize>) -> String {
+    match (path, untitled) {
+        (Some(p), _) => p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.display().to_string()),
+        (None, Some(n)) => format!("Untitled-{n}"),
+        (None, None) => "Untitled".into(),
+    }
+}
+
+impl Doc {
+    fn title(&self) -> String {
+        doc_title(self.path.as_deref(), self.untitled)
+    }
+}
+
+/// A document before its view exists.
+struct NewDoc {
+    path: Option<PathBuf>,
+    untitled: Option<usize>,
+    encoding: TextEncoding,
+    read_only: bool,
+    lossy: bool,
+    loading: bool,
+}
+
+impl NewDoc {
+    fn new(path: Option<PathBuf>) -> Self {
+        Self {
+            path,
+            untitled: None,
+            encoding: TextEncoding::UTF8,
+            read_only: false,
+            lossy: false,
+            loading: false,
+        }
+    }
+}
+
+struct Group {
+    root: WidgetId,
+    tabs: WidgetId,
+    body: WidgetId,
+    empty: WidgetId,
+    docs: Vec<Doc>,
+    active: Option<usize>,
+}
+
+/// Side bar views, in activity bar order: (command, title, icon, empty text).
+const VIEWS: &[(&str, &str, Icon, &str)] = &[
+    (
+        "workbench.view.explorer",
+        "Explorer",
+        Icon::Files,
+        "You have not yet opened a folder.",
+    ),
+    (
+        "workbench.view.search",
+        "Search",
+        Icon::Search,
+        "Workspace search arrives in M6.",
+    ),
+    (
+        "workbench.view.scm",
+        "Source Control",
+        Icon::GitBranch,
+        "Source control arrives in Phase 3.",
+    ),
+    (
+        "workbench.view.extensions",
+        "Extensions",
+        Icon::Blocks,
+        "Extensions arrive in Phase 2.",
+    ),
+];
+
+/// Panel views: (id, title, empty text).
+const PANEL_VIEWS: &[(&str, &str, &str)] = &[
+    (
+        "workbench.panel.markers",
+        "Problems",
+        "No problems have been detected in the workspace.",
+    ),
+    (
+        "workbench.panel.output",
+        "Output",
+        "Output from language servers and tasks arrives in M8.",
+    ),
+    (
+        "terminal",
+        "Terminal",
+        "The integrated terminal arrives in M9.",
+    ),
+];
+
+const MAX_GROUPS: usize = 8;
+
+#[derive(Clone, Debug, PartialEq)]
+enum PaletteMode {
+    Commands,
+    Themes,
+    /// VS Code user directories to import from.
+    Import(Vec<PathBuf>),
+    /// A path for Save As (the input is the path).
+    SaveAs(u64),
+}
+
+#[derive(Clone, Debug)]
+struct Row {
+    id: String,
+    label: String,
+    detail: String,
+    positions: Vec<usize>,
+}
+
+struct Rows(Vec<Row>);
+
+impl ListModel for Rows {
     fn len(&self) -> usize {
         self.0.len()
     }
 
     fn label(&self, i: usize) -> Cow<'_, str> {
-        Cow::Borrowed(self.0[i].trim_end_matches('/'))
+        Cow::Borrowed(&self.0[i].label)
     }
 
-    fn icon(&self, i: usize) -> Option<Icon> {
-        Some(if self.0[i].ends_with('/') {
-            Icon::Folder
-        } else {
-            Icon::File
-        })
+    fn detail(&self, i: usize) -> Option<Cow<'_, str>> {
+        let d = &self.0[i].detail;
+        (!d.is_empty()).then_some(Cow::Borrowed(d.as_str()))
     }
+
+    fn highlights(&self, i: usize) -> &[usize] {
+        &self.0[i].positions
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum MenuKind {
+    /// The gear menu: one command per item (None for separators).
+    Commands(Vec<Option<String>>),
+    /// Unsaved changes when closing a document.
+    CloseDoc(u64),
+    /// Unsaved changes when quitting.
+    Quit,
 }
 
 #[derive(Default)]
 struct Ids {
-    list: Option<WidgetId>,
-    theme_button: Option<WidgetId>,
+    root: Option<WidgetId>,
+    activity: Option<WidgetId>,
+    activity_items: Vec<WidgetId>,
+    gear: Option<WidgetId>,
+    outer: Option<WidgetId>,
+    sidebar: Option<WidgetId>,
+    sidebar_title: Option<WidgetId>,
+    /// One per side bar view.
+    views: Vec<WidgetId>,
+    tree: Option<WidgetId>,
+    main: Option<WidgetId>,
+    editors: Option<WidgetId>,
+    panel: Option<WidgetId>,
+    panel_tabs: Option<WidgetId>,
+    panel_views: Vec<WidgetId>,
     status: Option<WidgetId>,
-    position: Option<WidgetId>,
+    status_left: Option<WidgetId>,
+    status_pos: Option<WidgetId>,
+    status_indent: Option<WidgetId>,
+    status_encoding: Option<WidgetId>,
+    status_eol: Option<WidgetId>,
+    palette: Option<WidgetId>,
+    palette_input: Option<WidgetId>,
+    palette_list: Option<WidgetId>,
 }
+
+/// Sends messages from worker threads to the UI thread (the event loop's
+/// proxy, or a channel in tests).
+type Sender = std::sync::Arc<dyn Fn(ShellMsg) -> bool + Send + Sync>;
 
 pub struct Shell {
     config: ShellConfig,
     ids: Ids,
-    /// Shared with benchmark closures.
+    proxy: Option<Sender>,
+    settings: Settings,
+    keymap: Keymap,
+    /// First presses of every rule (keys that never match skip the
+    /// context computation).
+    first_keys: HashSet<KeyPress>,
+    registry: Registry,
+    layout: LayoutState,
+    explorer: Explorer,
+    groups: Vec<Group>,
+    active_group: usize,
+    next_doc: u64,
+    next_untitled: usize,
+    palette: Option<(PaletteMode, Vec<Row>, Option<WidgetId>)>,
+    menu: Option<(WidgetId, WidgetId, MenuKind, Option<WidgetId>)>,
+    /// Status message and when it was set.
+    message: Option<String>,
+    /// The active editor view, shared with benchmark closures.
     editor: Rc<Cell<Option<WidgetId>>>,
-    proxy: Option<Proxy<ShellMsg>>,
-    entries: Vec<String>,
-    file: Option<PathBuf>,
-    loading: bool,
+    problems: Vec<String>,
+    /// Documents to close once their save finished ("Save" in the prompt).
+    close_after_save: HashSet<u64>,
+    quit_after_save: bool,
+    discard_on_quit: bool,
+}
+
+fn lp(v: f32) -> LengthPercentage {
+    LengthPercentage::length(v)
+}
+
+fn pad(h: f32, v: f32) -> taffy::Rect<LengthPercentage> {
+    taffy::Rect {
+        left: lp(h),
+        right: lp(h),
+        top: lp(v),
+        bottom: lp(v),
+    }
+}
+
+fn gap(v: f32) -> taffy::Size<LengthPercentage> {
+    taffy::Size {
+        width: lp(v),
+        height: lp(v),
+    }
+}
+
+fn zero_min() -> taffy::Size<taffy::LengthPercentageAuto> {
+    taffy::Size {
+        width: taffy::LengthPercentageAuto::length(0.0),
+        height: taffy::LengthPercentageAuto::length(0.0),
+    }
+}
+
+fn grow(st: &mut taffy::Style) {
+    st.flex_grow = 1.0;
+    st.flex_basis = Dimension::length(0.0);
+    st.min_size = zero_min();
+}
+
+/// Line comment prefix by file extension, until languages arrive (M7).
+fn comment_prefix(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let p = match ext.as_str() {
+        "rs" | "c" | "h" | "cc" | "cpp" | "hpp" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "go"
+        | "java" | "kt" | "swift" | "cs" | "dart" | "zig" | "jsonc" | "json" => "//",
+        "py" | "sh" | "bash" | "toml" | "yaml" | "yml" | "nix" | "rb" | "pl" | "r" => "#",
+        "lua" | "sql" | "hs" => "--",
+        _ => return None,
+    };
+    Some(p.into())
+}
+
+/// The Verdigris variant for a `workbench.colorTheme` value: imported VS
+/// Code names pick by their name until theme import (M7).
+pub fn theme_for(name: &str) -> Theme {
+    if name.to_lowercase().contains("light") {
+        Theme::verdigris_light()
+    } else {
+        Theme::verdigris_dark()
+    }
 }
 
 impl Shell {
     pub fn new(config: ShellConfig) -> Self {
-        let loading = config.file.as_ref().is_some_and(|f| f.is_file());
-        Self {
+        let settings = match &config.config_dir {
+            Some(d) => Settings::load(d, config.folder.as_deref()),
+            None => Settings::new(),
+        };
+        let mut problems = settings.problems.clone();
+        let mut keymap = Keymap::defaults();
+        if let Some(d) = &config.config_dir
+            && let Ok(text) = std::fs::read_to_string(settings::user_keybindings_path(d))
+        {
+            match Keymap::parse_user(&text) {
+                Ok(rules) => problems.extend(
+                    keymap
+                        .apply_user(&rules)
+                        .into_iter()
+                        .map(|e| format!("keybindings.json: {e}")),
+                ),
+                Err(e) => problems.push(format!("keybindings.json: {e}")),
+            }
+        }
+        let layout = match (&config.state_dir, config.fresh_layout) {
+            (Some(s), false) => state::load_layout(s, config.folder.as_deref()),
+            _ => LayoutState {
+                folder: config.folder.clone(),
+                ..LayoutState::default()
+            },
+        };
+        let mut registry = Registry::new();
+        if let Some(s) = &config.state_dir {
+            registry.set_recent(state::load_global(s).recent_commands);
+        }
+        for p in &problems {
+            tracing::warn!("{p}");
+        }
+        let explorer = Explorer::new(config.folder.clone());
+        let mut s = Self {
             config,
             ids: Ids::default(),
-            editor: Rc::new(Cell::new(None)),
             proxy: None,
-            entries: Vec::new(),
-            file: None,
-            loading,
-        }
+            settings,
+            first_keys: HashSet::new(),
+            keymap,
+            registry,
+            layout,
+            explorer,
+            groups: Vec::new(),
+            active_group: 0,
+            next_doc: 1,
+            next_untitled: 1,
+            palette: None,
+            menu: None,
+            message: None,
+            editor: Rc::new(Cell::new(None)),
+            problems,
+            close_after_save: HashSet::new(),
+            quit_after_save: false,
+            discard_on_quit: false,
+        };
+        s.index_keys();
+        s
+    }
+
+    /// The theme the settings ask for (applied before the first frame).
+    pub fn theme(&self) -> Theme {
+        let mut t = theme_for(self.settings.str("workbench.colorTheme"));
+        self.apply_font(&mut t);
+        t
+    }
+
+    fn apply_font(&self, t: &mut Theme) {
+        let size = self.settings.int("editor.fontSize").clamp(6, 100) as f32;
+        let lh = match self.settings.int("editor.lineHeight") {
+            0 => (size * 10.0 / 7.0).round(),
+            n if n < 8 => (size * n as f32).round(),
+            n => n as f32,
+        };
+        t.type_scale.code.size = size;
+        t.type_scale.code.line_height = lh.max(size);
+    }
+
+    fn index_keys(&mut self) {
+        self.first_keys = self
+            .keymap
+            .rules()
+            .iter()
+            .map(|r| r.chord.0[0].clone())
+            .collect();
     }
 
     fn folder_name(&self) -> String {
@@ -152,114 +521,14 @@ impl Shell {
         Bench::new(name, step)
     }
 
-    fn open(&mut self, path: PathBuf) {
-        let Some(proxy) = self.proxy.clone() else {
-            return;
-        };
-        self.loading = true;
-        std::thread::Builder::new()
-            .name("patina-load".into())
-            .spawn(move || {
-                let t = Instant::now();
-                let r = load(&path, &LoadOptions::default())
-                    .map(|f| {
-                        let mut e = Editor::new(f.decoded.buffer);
-                        if let Some(le) = f.decoded.line_endings.majority() {
-                            e.line_ending = le;
-                        }
-                        Box::new(e)
-                    })
-                    .map_err(|e| e.to_string());
-                proxy.send(ShellMsg::Loaded(path, r, t.elapsed()));
-            })
-            .ok();
-    }
+    // ----- layout building ------------------------------------------------
 
-    fn update_status(&self, ui: &mut Ui) {
-        let Some(id) = self.editor.get() else { return };
-        let Some(v) = ui.widget::<EditorView>(id) else {
-            return;
-        };
-        let e = v.editor();
-        let (line, col) = e.caret_line_col();
-        let n = e.selections().len();
-        let mut pos = format!("Ln {}, Col {}", line + 1, col + 1);
-        if n > 1 {
-            pos.push_str(&format!(" ({n} selections)"));
-        }
-        if v.word_wrap() {
-            pos.push_str(" · Wrap");
-        }
-        let name = match &self.file {
-            Some(f) => format!(
-                "{}{}",
-                f.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                if e.is_modified() { " ●" } else { "" }
-            ),
-            None => "Untitled".into(),
-        };
-        let status = format!("{} › {name}", self.folder_name());
-        if let Some(s) = self.ids.status {
-            ui.update::<Label, _>(s, |l| l.set_text(status));
-        }
-        if let Some(p) = self.ids.position {
-            ui.update::<Label, _>(p, |l| l.set_text(pos));
-        }
-    }
-}
-
-/// Line comment prefix by file extension, until languages arrive (M7).
-fn comment_prefix(path: &Path) -> Option<String> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    let p = match ext.as_str() {
-        "rs" | "c" | "h" | "cc" | "cpp" | "hpp" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "go"
-        | "java" | "kt" | "swift" | "cs" | "dart" | "zig" | "jsonc" => "//",
-        "py" | "sh" | "bash" | "toml" | "yaml" | "yml" | "nix" | "rb" | "pl" | "r" => "#",
-        "lua" | "sql" | "hs" => "--",
-        _ => return None,
-    };
-    Some(p.into())
-}
-
-fn lp(v: f32) -> LengthPercentage {
-    LengthPercentage::length(v)
-}
-
-fn pad(h: f32, v: f32) -> taffy::Rect<LengthPercentage> {
-    taffy::Rect {
-        left: lp(h),
-        right: lp(h),
-        top: lp(v),
-        bottom: lp(v),
-    }
-}
-
-fn gap(v: f32) -> taffy::Size<LengthPercentage> {
-    taffy::Size {
-        width: lp(v),
-        height: lp(v),
-    }
-}
-
-fn zero_min() -> taffy::Size<taffy::LengthPercentageAuto> {
-    taffy::Size {
-        width: taffy::LengthPercentageAuto::length(0.0),
-        height: taffy::LengthPercentageAuto::length(0.0),
-    }
-}
-
-impl App for Shell {
-    type Message = ShellMsg;
-
-    fn build(&mut self, ui: &mut Ui, proxy: Proxy<ShellMsg>) {
-        self.proxy = Some(proxy.clone());
+    fn build_layout(&mut self, ui: &mut Ui) {
         let t = ui.theme().clone();
         let s = t.spacing;
         let root = ui.add(Container::column().background(|c| c.window_bg));
         ui.set_root(root);
-
+        self.ids.root = Some(root);
         let body = ui.add_to(
             root,
             Container::row().with_style(|st| {
@@ -268,50 +537,119 @@ impl App for Shell {
             }),
         );
 
-        // Side bar.
-        let side = ui.add_to(
+        // Activity bar.
+        let activity = ui.add_to(
             body,
             Container::column()
                 .background(|c| c.surface)
                 .separators(Sides::RIGHT)
-                .semantics(patina_ui::accesskit::Role::Navigation, "Side bar")
+                .semantics(patina_ui::accesskit::Role::TabList, "Activity bar")
                 .with_style(|st| {
-                    st.size.width = Dimension::length(260.0);
+                    st.size.width = Dimension::length(ACTIVITY_W);
                     st.flex_shrink = 0.0;
-                    st.min_size = zero_min();
                 }),
         );
-        let header = ui.add_to(
-            side,
-            Container::row().with_style(|st| st.padding = pad(s.lg, s.md)),
-        );
+        self.ids.activity = Some(activity);
+        for (_, title, icon, _) in VIEWS {
+            let b = ui.add_to(activity, ActivityButton::new(*icon, *title));
+            self.ids.activity_items.push(b);
+        }
         ui.add_to(
-            header,
-            Label::new(self.folder_name().to_uppercase())
-                .role(TextRole::Caption)
-                .muted(),
+            activity,
+            Container::column().with_style(|st| st.flex_grow = 1.0),
         );
-        self.ids.list = Some(ui.add_to(side, VirtualList::new("Files", DirEntries(Vec::new()))));
+        self.ids.gear = Some(ui.add_to(activity, ActivityButton::new(Icon::Settings, "Manage")));
 
-        // Main area: the editor (M4). An empty, untitled buffer until a
-        // file is opened.
-        let main = ui.add_to(
+        // Side bar | main.
+        let outer = ui.add_to(
             body,
-            Container::column()
-                .background(|c| c.editor_bg)
-                .semantics(patina_ui::accesskit::Role::Main, "Editor")
-                .with_style(|st| {
-                    st.flex_grow = 1.0;
-                    st.min_size = zero_min();
-                }),
+            Split::new(
+                Axis::Horizontal,
+                vec![Track::Fixed(self.layout.sidebar_width), Track::Flex(1.0)],
+            ),
         );
-        let mut view = EditorView::new(Editor::new(Buffer::new()));
-        view.set_word_wrap(self.config.wrap);
-        let editor = ui.add_to(main, view);
-        self.editor.set(Some(editor));
-        if !self.loading {
-            // Start typing right away in an empty window.
-            ui.set_focus(Some(editor), &mut patina_ui::MonoMeasure);
+        self.ids.outer = Some(outer);
+        let sidebar = ui.add_to(
+            outer,
+            Container::column()
+                .background(|c| c.surface)
+                .semantics(patina_ui::accesskit::Role::Navigation, "Primary side bar")
+                .with_style(|st| st.min_size = zero_min()),
+        );
+        self.ids.sidebar = Some(sidebar);
+        let header = ui.add_to(
+            sidebar,
+            Container::row().with_style(|st| {
+                st.padding = pad(s.lg, s.md);
+                st.flex_shrink = 0.0;
+            }),
+        );
+        self.ids.sidebar_title = Some(ui.add_to(
+            header,
+            Label::new("EXPLORER").role(TextRole::Caption).muted(),
+        ));
+        for (i, (_, _, _, empty)) in VIEWS.iter().enumerate() {
+            let v = ui.add_to(sidebar, Container::column().with_style(grow));
+            if i == 0 && self.config.folder.is_some() {
+                let folder = ui.add_to(
+                    v,
+                    Container::row().with_style(|st| {
+                        st.padding = pad(s.lg, s.xs);
+                        st.flex_shrink = 0.0;
+                    }),
+                );
+                ui.add_to(
+                    folder,
+                    Label::new(self.folder_name().to_uppercase()).role(TextRole::Caption),
+                );
+                self.ids.tree = Some(ui.add_to(v, Tree::new("Files", self.explorer.model())));
+            } else {
+                let c = ui.add_to(
+                    v,
+                    Container::column().with_style(|st| st.padding = pad(s.lg, s.md)),
+                );
+                ui.add_to(c, Label::new(*empty).muted().wrap());
+            }
+            self.ids.views.push(v);
+        }
+
+        let main = ui.add_to(
+            outer,
+            Split::new(
+                Axis::Vertical,
+                vec![Track::Flex(1.0), Track::Fixed(self.layout.panel_height)],
+            ),
+        );
+        self.ids.main = Some(main);
+        let editors = ui.add_to(main, Split::new(Axis::Horizontal, Vec::new()));
+        self.ids.editors = Some(editors);
+
+        // Panel.
+        let panel = ui.add_to(
+            main,
+            Container::column()
+                .background(|c| c.surface)
+                .semantics(patina_ui::accesskit::Role::Region, "Panel")
+                .with_style(|st| st.min_size = zero_min()),
+        );
+        self.ids.panel = Some(panel);
+        let mut ptabs = TabBar::new("Panel views");
+        ptabs.closable = false;
+        ptabs.set_tabs(
+            PANEL_VIEWS.iter().map(|(_, t, _)| Tab::new(*t)).collect(),
+            Some(0),
+        );
+        self.ids.panel_tabs = Some(ui.add_to(panel, ptabs));
+        for (_, _, empty) in PANEL_VIEWS {
+            let v = ui.add_to(
+                panel,
+                Container::column().with_style(|st| {
+                    grow(st);
+                    st.padding = pad(s.lg, s.md);
+                }),
+            );
+            ui.add_to(v, Label::new(*empty).muted().wrap());
+            self.ids.panel_views.push(v);
         }
 
         // Status bar.
@@ -320,14 +658,17 @@ impl App for Shell {
             Container::row()
                 .background(|c| c.status_bar)
                 .separators(Sides::TOP)
+                .semantics(patina_ui::accesskit::Role::Status, "Status bar")
                 .with_style(|st| {
                     st.padding = pad(s.md, s.xxs);
                     st.align_items = taffy::AlignItems::CENTER;
                     st.justify_content = taffy::JustifyContent::SPACE_BETWEEN;
                     st.flex_shrink = 0.0;
+                    st.gap = gap(s.lg);
                 }),
         );
-        self.ids.status = Some(
+        self.ids.status = Some(status);
+        self.ids.status_left = Some(
             ui.add_to(
                 status,
                 Label::new(self.folder_name())
@@ -340,141 +681,2221 @@ impl App for Shell {
             Container::row().with_style(|st| {
                 st.gap = gap(s.lg);
                 st.align_items = taffy::AlignItems::CENTER;
+                st.flex_shrink = 0.0;
             }),
         );
-        self.ids.position = Some(ui.add_to(
-            right,
-            Label::new("Ln 1, Col 1").role(TextRole::Caption).muted(),
-        ));
-        self.ids.theme_button =
-            Some(ui.add_to(right, Button::new(theme_label(&t)).icon(theme_icon(&t))));
-        if let Some(f) = self.config.file.clone().filter(|f| f.is_file()) {
-            self.open(f);
-        }
+        let item = |ui: &mut Ui, text: &str| {
+            Some(ui.add_to(right, Label::new(text).role(TextRole::Caption).muted()))
+        };
+        self.ids.status_pos = item(ui, "");
+        self.ids.status_indent = item(ui, "");
+        self.ids.status_encoding = item(ui, "");
+        self.ids.status_eol = item(ui, "");
 
-        // Read the folder off the UI thread; the window opens meanwhile.
-        if let Some(dir) = self.config.folder.clone() {
-            std::thread::Builder::new()
-                .name("patina-list-dir".into())
-                .spawn(move || {
-                    let mut names: Vec<(bool, String)> = std::fs::read_dir(&dir)
-                        .map(|rd| {
-                            rd.filter_map(|e| e.ok())
-                                .map(|e| {
-                                    let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                                    let mut n = e.file_name().to_string_lossy().into_owned();
-                                    if is_dir {
-                                        n.push('/');
-                                    }
-                                    (!is_dir, n)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    names.sort_by(|a, b| {
-                        a.0.cmp(&b.0)
-                            .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
-                    });
-                    proxy.send(ShellMsg::Entries(
-                        names.into_iter().map(|(_, n)| n).collect(),
-                    ));
+        // Command palette (hidden until opened).
+        let palette = ui.add_to(
+            root,
+            Popup::new("Command palette", Anchor::TopCenter { y: 8.0 }),
+        );
+        let frame = ui.add_to(
+            palette,
+            Container::column()
+                .background(|c| c.surface_raised)
+                .radius(t.radii.md)
+                .separators(Sides {
+                    top: true,
+                    right: true,
+                    bottom: true,
+                    left: true,
                 })
-                .ok();
+                .with_style(|st| {
+                    st.size.width = Dimension::length(620.0);
+                    st.max_size.width = taffy::LengthPercentageAuto::percent(0.9);
+                    st.padding = pad(s.sm, s.sm);
+                    st.gap = gap(s.sm);
+                }),
+        );
+        self.ids.palette_input = Some(ui.add_to(
+            frame,
+            TextInput::new().placeholder("Type the name of a command"),
+        ));
+        self.ids.palette_list = Some(ui.add_to(
+            frame,
+            VirtualList::new("Commands", Rows(Vec::new())).with_style(|st| {
+                st.flex_grow = 0.0;
+                st.size.height = Dimension::length(340.0);
+                st.flex_basis = Dimension::auto();
+            }),
+        ));
+        self.ids.palette = Some(palette);
+        ui.set_hidden(palette, true);
+    }
+
+    fn add_group(&mut self, ui: &mut Ui, at: usize, weight: f32) -> usize {
+        let Some(editors) = self.ids.editors else {
+            return 0;
+        };
+        let at = at.min(self.groups.len());
+        let t = ui.theme().clone();
+        let root = ui.add(
+            Container::column()
+                .background(|c| c.editor_bg)
+                .semantics(patina_ui::accesskit::Role::Group, "Editor group")
+                .with_style(|st| st.min_size = zero_min()),
+        );
+        ui.insert_child(editors, at, root);
+        let tabs = ui.add_to(root, TabBar::new("Open editors"));
+        let body = ui.add_to(root, Container::column().with_style(grow));
+        let empty = ui.add_to(
+            body,
+            Container::column().with_style(|st| {
+                grow(st);
+                st.align_items = taffy::AlignItems::CENTER;
+                st.justify_content = taffy::JustifyContent::CENTER;
+                st.gap = gap(t.spacing.sm);
+            }),
+        );
+        let hint = |cmd: &str, keymap: &Keymap| {
+            keymap
+                .binding_for(cmd)
+                .map(|c| c.to_string())
+                .unwrap_or_default()
+        };
+        for (label, cmd) in [
+            ("Show All Commands", "workbench.action.showCommands"),
+            (
+                "New Untitled File",
+                "workbench.action.files.newUntitledFile",
+            ),
+            ("Open Settings", "workbench.action.openSettingsJson"),
+        ] {
+            let row = ui.add_to(
+                empty,
+                Container::row().with_style(|st| st.gap = gap(t.spacing.lg)),
+            );
+            ui.add_to(row, Label::new(label).muted());
+            ui.add_to(
+                row,
+                Label::new(hint(cmd, &self.keymap))
+                    .role(TextRole::Code)
+                    .muted(),
+            );
+        }
+        ui.update::<Split, _>(editors, |s| s.insert_track(at, Track::Flex(weight)));
+        ui.request_layout(editors);
+        self.groups.insert(
+            at,
+            Group {
+                root,
+                tabs,
+                body,
+                empty,
+                docs: Vec::new(),
+                active: None,
+            },
+        );
+        if self.groups.len() > 1 && self.active_group >= at {
+            self.active_group += 1;
+        }
+        at
+    }
+
+    fn remove_group(&mut self, ui: &mut Ui, g: usize) {
+        if self.groups.len() <= 1 || g >= self.groups.len() {
+            return;
+        }
+        let grp = self.groups.remove(g);
+        ui.remove(grp.root);
+        if let Some(e) = self.ids.editors {
+            ui.update::<Split, _>(e, |s| s.remove_track(g));
+            ui.request_layout(e);
+        }
+        if self.active_group >= self.groups.len() || self.active_group > g {
+            self.active_group = self.active_group.saturating_sub(1);
+        }
+        self.active_group = self.active_group.min(self.groups.len() - 1);
+    }
+
+    // ----- settings ----------------------------------------------------------
+
+    fn indent(&self) -> IndentStyle {
+        IndentStyle {
+            tab_size: self.settings.int("editor.tabSize").clamp(1, 32) as usize,
+            insert_spaces: self.settings.bool("editor.insertSpaces"),
+        }
+    }
+
+    fn wrap_on(&self) -> bool {
+        self.config.wrap || self.settings.str("editor.wordWrap") != "off"
+    }
+
+    /// Applies settings to the theme, the layout and every editor.
+    fn apply_settings(&mut self, ui: &mut Ui) {
+        let t = self.theme();
+        if *ui.theme() != t {
+            ui.set_theme(t);
+        }
+        if let Some(st) = self.ids.status {
+            ui.set_hidden(st, !self.settings.bool("workbench.statusBar.visible"));
+        }
+        if let Some(a) = self.ids.activity {
+            ui.set_hidden(a, !self.settings.bool("workbench.activityBar.visible"));
+        }
+        let indent = self.indent();
+        let wrap = self.wrap_on();
+        let sel = self.settings.bool("editor.selectionClipboard");
+        for g in &self.groups {
+            for d in &g.docs {
+                ui.update::<EditorView, _>(d.view, |v| {
+                    v.set_indent(indent);
+                    v.set_word_wrap(wrap);
+                    v.selection_clipboard = sel && cfg!(target_os = "linux");
+                });
+                ui.request_paint(d.view);
+            }
+        }
+        let n = self
+            .settings
+            .int("workbench.commandPalette.history")
+            .clamp(0, 50) as usize;
+        let mut recent = self.registry.recent().to_vec();
+        recent.truncate(n);
+        self.registry.set_recent(recent);
+    }
+
+    fn reload_settings(&mut self, ui: &mut Ui) {
+        let Some(dir) = self.config.config_dir.clone() else {
+            return;
+        };
+        self.settings = Settings::load(&dir, self.config.folder.as_deref());
+        let mut problems = self.settings.problems.clone();
+        self.keymap = Keymap::defaults();
+        if let Ok(text) = std::fs::read_to_string(settings::user_keybindings_path(&dir)) {
+            match Keymap::parse_user(&text) {
+                Ok(rules) => problems.extend(
+                    self.keymap
+                        .apply_user(&rules)
+                        .into_iter()
+                        .map(|e| format!("keybindings.json: {e}")),
+                ),
+                Err(e) => problems.push(format!("keybindings.json: {e}")),
+            }
+        }
+        self.index_keys();
+        self.apply_settings(ui);
+        self.problems = problems;
+        let msg = if self.problems.is_empty() {
+            "Settings and keybindings reloaded".to_owned()
+        } else {
+            format!(
+                "Settings reloaded with problems: {}",
+                self.problems.join("; ")
+            )
+        };
+        self.set_message(ui, msg);
+    }
+
+    // ----- documents and groups -----------------------------------------
+
+    fn new_view(&self, editor: Editor, label: &str, path: Option<&Path>) -> EditorView {
+        let mut v = EditorView::new(editor);
+        v.builtin_keymap = false;
+        v.set_indent(self.indent());
+        v.set_word_wrap(self.wrap_on());
+        v.selection_clipboard =
+            self.settings.bool("editor.selectionClipboard") && cfg!(target_os = "linux");
+        v.set_label(label);
+        v.comment_prefix = path.and_then(comment_prefix);
+        v
+    }
+
+    fn new_line_ending(&self) -> LineEnding {
+        match self.settings.str("files.eol") {
+            "\n" => LineEnding::Lf,
+            "\r\n" => LineEnding::CrLf,
+            _ => LineEnding::native(),
+        }
+    }
+
+    /// Adds a document to group `g` and makes it active. Returns its id.
+    fn add_doc(&mut self, ui: &mut Ui, g: usize, nd: NewDoc, editor: Editor, focus: bool) -> u64 {
+        let doc_id = self.next_id();
+        let title = doc_title(nd.path.as_deref(), nd.untitled);
+        let view = self.new_view(editor, &title, nd.path.as_deref());
+        let grp = &mut self.groups[g];
+        let view = ui.add_to(grp.body, view);
+        grp.docs.push(Doc {
+            id: doc_id,
+            view,
+            path: nd.path,
+            untitled: nd.untitled,
+            encoding: nd.encoding,
+            read_only: nd.read_only,
+            lossy: nd.lossy,
+            loading: nd.loading,
+            saving: false,
+            focus_on_load: focus,
+            shown_dirty: false,
+        });
+        let i = grp.docs.len() - 1;
+        self.activate(ui, g, i, focus);
+        doc_id
+    }
+
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_doc;
+        self.next_doc += 1;
+        id
+    }
+
+    fn find_doc(&self, id: u64) -> Option<(usize, usize)> {
+        self.groups
+            .iter()
+            .enumerate()
+            .find_map(|(g, grp)| grp.docs.iter().position(|d| d.id == id).map(|i| (g, i)))
+    }
+
+    fn find_view(&self, view: WidgetId) -> Option<(usize, usize)> {
+        self.groups
+            .iter()
+            .enumerate()
+            .find_map(|(g, grp)| grp.docs.iter().position(|d| d.view == view).map(|i| (g, i)))
+    }
+
+    fn find_path(&self, g: usize, path: &Path) -> Option<usize> {
+        self.groups[g]
+            .docs
+            .iter()
+            .position(|d| d.path.as_deref() == Some(path))
+    }
+
+    fn active_doc(&self) -> Option<&Doc> {
+        let g = self.groups.get(self.active_group)?;
+        g.docs.get(g.active?)
+    }
+
+    fn active_view(&self) -> Option<WidgetId> {
+        self.active_doc().map(|d| d.view)
+    }
+
+    /// Opens `path` in group `g` (or activates it if already open there).
+    fn open_path(&mut self, ui: &mut Ui, g: usize, path: PathBuf, focus: bool) {
+        let g = g.min(self.groups.len().saturating_sub(1));
+        if let Some(i) = self.find_path(g, &path) {
+            self.activate(ui, g, i, focus);
+            return;
+        }
+        let mut doc = NewDoc::new(Some(path.clone()));
+        let exists = path.is_file();
+        doc.loading = exists;
+        let id = self.add_doc(ui, g, doc, Editor::new(Buffer::new()), focus);
+        if !exists {
+            // A new file (created on save), e.g. settings.json.
+            let initial = self.initial_text(&path);
+            if let Some((g, i)) = self.find_doc(id) {
+                let le = self.new_line_ending();
+                let view = self.groups[g].docs[i].view;
+                ui.update::<EditorView, _>(view, |v| {
+                    let mut e = Editor::new(Buffer::from_str(&initial));
+                    e.line_ending = le;
+                    e.indent = v.editor().indent;
+                    e.mark_saved();
+                    v.set_editor(e);
+                });
+                if focus {
+                    ui.focus_later(Some(view));
+                }
+            }
+            return;
+        }
+        let Some(proxy) = self.proxy.clone() else {
+            return;
+        };
+        std::thread::Builder::new()
+            .name("patina-load".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let result = load(&path, &LoadOptions::default())
+                    .map(|f| {
+                        let mut e = Editor::new(f.decoded.buffer);
+                        if let Some(le) = f.decoded.line_endings.majority() {
+                            e.line_ending = le;
+                        }
+                        Box::new(Loaded {
+                            editor: e,
+                            encoding: f.decoded.encoding,
+                            read_only: f.read_only,
+                            lossy: f.decoded.lossy,
+                        })
+                    })
+                    .map_err(|e| e.to_string());
+                proxy(ShellMsg::Loaded {
+                    doc: id,
+                    path,
+                    result,
+                    took: t.elapsed(),
+                });
+            })
+            .ok();
+    }
+
+    /// Initial text for a file that does not exist yet.
+    fn initial_text(&self, path: &Path) -> String {
+        let cfg = self.config.config_dir.as_deref();
+        if cfg.is_some_and(|d| path == settings::user_settings_path(d)) {
+            "// Patina user settings. Keys and values follow VS Code's.\n{\n}\n".into()
+        } else if cfg.is_some_and(|d| path == settings::user_keybindings_path(d)) {
+            "// Patina keybindings. Rules here override the defaults; a command\n// starting with \"-\" removes a default rule.\n[\n]\n".into()
+        } else {
+            String::new()
+        }
+    }
+
+    fn new_untitled(&mut self, ui: &mut Ui, text: &str) {
+        let mut doc = NewDoc::new(None);
+        doc.untitled = Some(self.next_untitled);
+        self.next_untitled += 1;
+        let mut e = Editor::new(Buffer::from_str(text));
+        e.line_ending = self.new_line_ending();
+        e.mark_saved();
+        let g = self.active_group;
+        self.add_doc(ui, g, doc, e, true);
+    }
+
+    /// Shows doc `i` of group `g` (hides the others) and makes `g` active.
+    fn activate(&mut self, ui: &mut Ui, g: usize, i: usize, focus: bool) {
+        let Some(grp) = self.groups.get_mut(g) else {
+            return;
+        };
+        if i >= grp.docs.len() {
+            return;
+        }
+        grp.active = Some(i);
+        for (k, d) in grp.docs.iter().enumerate() {
+            ui.set_hidden(d.view, k != i);
+        }
+        ui.set_hidden(grp.empty, true);
+        let view = grp.docs[i].view;
+        self.active_group = g;
+        if focus && !grp.docs[i].loading {
+            ui.focus_later(Some(view));
+        }
+        self.refresh_tabs(ui);
+        self.update_status(ui);
+    }
+
+    fn refresh_tabs(&mut self, ui: &mut Ui) {
+        let active_group = self.active_group;
+        for (g, grp) in self.groups.iter_mut().enumerate() {
+            let mut tabs = Vec::new();
+            for d in grp.docs.iter_mut() {
+                let dirty = ui
+                    .widget::<EditorView>(d.view)
+                    .is_some_and(|v| v.editor().is_modified());
+                d.shown_dirty = dirty;
+                let mut t = Tab::new(d.title());
+                t.dirty = dirty;
+                t.description = d
+                    .path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                tabs.push(t);
+            }
+            let active = grp.active;
+            let emphasized = g == active_group;
+            let w = ui.rect(grp.tabs).map(|r| r.w).unwrap_or(0.0);
+            ui.update::<TabBar, _>(grp.tabs, |b| {
+                b.set_tabs(tabs, active);
+                b.emphasized = emphasized;
+                b.reveal_active(w);
+            });
+            ui.request_paint(grp.tabs);
+            if grp.docs.is_empty() {
+                ui.set_hidden(grp.empty, false);
+            }
+        }
+        self.editor.set(self.active_view());
+        self.update_title(ui);
+    }
+
+    fn update_title(&self, ui: &mut Ui) {
+        let mut parts = Vec::new();
+        if let Some(d) = self.active_doc() {
+            let dirty = ui
+                .widget::<EditorView>(d.view)
+                .is_some_and(|v| v.editor().is_modified());
+            parts.push(format!("{}{}", if dirty { "● " } else { "" }, d.title()));
+        }
+        if self.config.folder.is_some() {
+            parts.push(self.folder_name());
+        }
+        parts.push("Patina".into());
+        ui.set_window_title(parts.join(" — "));
+    }
+
+    /// Closes doc `i` of group `g`; asks first if it has unsaved changes
+    /// (unless `force`).
+    fn close_doc(&mut self, ui: &mut Ui, g: usize, i: usize, force: bool) {
+        let Some(d) = self.groups.get(g).and_then(|grp| grp.docs.get(i)) else {
+            return;
+        };
+        let dirty = ui
+            .widget::<EditorView>(d.view)
+            .is_some_and(|v| v.editor().is_modified());
+        // Copies in other groups are independent documents: always ask.
+        if dirty && !force {
+            let title = d.title();
+            let id = d.id;
+            self.open_menu(
+                ui,
+                &format!("Do you want to save the changes you made to {title}?"),
+                vec![
+                    MenuItem::command("Save", ""),
+                    MenuItem::command("Don't Save", ""),
+                    MenuItem::Separator,
+                    MenuItem::command("Cancel", "Escape"),
+                ],
+                MenuKind::CloseDoc(id),
+                None,
+            );
+            return;
+        }
+        let grp = &mut self.groups[g];
+        let d = grp.docs.remove(i);
+        ui.remove(d.view);
+        if grp.docs.is_empty() {
+            grp.active = None;
+            ui.set_hidden(grp.empty, false);
+            if self.groups.len() > 1 {
+                self.remove_group(ui, g);
+                let ag = self.active_group;
+                if let Some(a) = self.groups[ag].active {
+                    self.activate(ui, ag, a, true);
+                }
+            }
+        } else {
+            let next = i.min(grp.docs.len() - 1);
+            self.activate(ui, g, next, true);
+        }
+        self.refresh_tabs(ui);
+        self.update_status(ui);
+    }
+
+    /// Moves doc `i` of group `from` to group `to` (appended, activated).
+    fn move_doc(&mut self, ui: &mut Ui, from: usize, i: usize, to: usize) {
+        if from == to || from >= self.groups.len() || to >= self.groups.len() {
+            return;
+        }
+        if i >= self.groups[from].docs.len() {
+            return;
+        }
+        let d = self.groups[from].docs.remove(i);
+        let body = self.groups[to].body;
+        ui.add_child(body, d.view);
+        self.groups[to].docs.push(d);
+        let n = self.groups[to].docs.len() - 1;
+        if self.groups[from].docs.is_empty() {
+            self.groups[from].active = None;
+            self.remove_group(ui, from);
+            let to = if to > from { to - 1 } else { to };
+            self.activate(ui, to, n, true);
+        } else {
+            let k = i.min(self.groups[from].docs.len() - 1);
+            self.activate(ui, from, k, false);
+            self.activate(ui, to, n, true);
+        }
+        self.refresh_tabs(ui);
+    }
+
+    fn split(&mut self, ui: &mut Ui, axis_down: bool) {
+        if self.groups.len() >= MAX_GROUPS {
+            self.set_message(ui, format!("At most {MAX_GROUPS} editor groups"));
+            return;
+        }
+        if axis_down {
+            self.set_message(
+                ui,
+                "Vertical editor splits come later; splitting to the right",
+            );
+        }
+        let src = self.active_doc().map(|d| {
+            (
+                d.path.clone(),
+                d.untitled,
+                d.encoding,
+                d.read_only,
+                d.lossy,
+                d.view,
+                d.loading,
+            )
+        });
+        let g = self.active_group + 1;
+        let g = self.add_group(ui, g, 1.0);
+        self.active_group = g;
+        if let Some((Some(path), _, _, _, _, _, true)) = &src {
+            // Still loading: load it again for the new group.
+            self.open_path(ui, g, path.clone(), true);
+        } else if let Some((path, untitled, encoding, read_only, lossy, view, _)) = src {
+            let editor = ui.widget::<EditorView>(view).map(|v| v.editor().clone());
+            if let Some(editor) = editor {
+                let mut doc = NewDoc::new(path);
+                doc.untitled = untitled;
+                doc.encoding = encoding;
+                doc.read_only = read_only;
+                doc.lossy = lossy;
+                self.add_doc(ui, g, doc, editor, true);
+            }
+        }
+        self.refresh_tabs(ui);
+        if let Some(v) = self.active_view() {
+            ui.focus_later(Some(v));
+        }
+    }
+
+    fn focus_group(&mut self, ui: &mut Ui, g: usize) {
+        if g >= self.groups.len() {
+            // VS Code creates the group; we split from the last one.
+            if g == self.groups.len() && !self.groups.is_empty() {
+                self.active_group = self.groups.len() - 1;
+                self.split(ui, false);
+            }
+            return;
+        }
+        self.active_group = g;
+        match self.groups[g].active {
+            Some(i) => self.activate(ui, g, i, true),
+            None => {
+                ui.focus_later(None);
+                self.refresh_tabs(ui);
+            }
+        }
+    }
+
+    fn cycle_editor(&mut self, ui: &mut Ui, forward: bool) {
+        let g = self.active_group;
+        let Some(grp) = self.groups.get(g) else {
+            return;
+        };
+        let n = grp.docs.len();
+        let Some(a) = grp.active else { return };
+        if n < 2 {
+            return;
+        }
+        let next = if forward {
+            (a + 1) % n
+        } else {
+            (a + n - 1) % n
+        };
+        self.activate(ui, g, next, true);
+    }
+
+    fn move_in_group(&mut self, ui: &mut Ui, right: bool) {
+        let g = self.active_group;
+        let Some(grp) = self.groups.get_mut(g) else {
+            return;
+        };
+        let Some(a) = grp.active else { return };
+        let to = if right {
+            (a + 1).min(grp.docs.len() - 1)
+        } else {
+            a.saturating_sub(1)
+        };
+        if to != a {
+            let d = grp.docs.remove(a);
+            grp.docs.insert(to, d);
+            grp.active = Some(to);
+            self.refresh_tabs(ui);
+        }
+    }
+
+    // ----- saving --------------------------------------------------------------
+
+    fn save_doc(&mut self, ui: &mut Ui, g: usize, i: usize) {
+        let Some(d) = self.groups.get(g).and_then(|grp| grp.docs.get(i)) else {
+            return;
+        };
+        if d.loading || d.saving {
+            return;
+        }
+        let Some(path) = d.path.clone() else {
+            let id = d.id;
+            self.open_palette(ui, PaletteMode::SaveAs(id));
+            return;
+        };
+        if d.lossy {
+            let msg = format!(
+                "{} was not valid {} and was opened with replacement characters; not saved",
+                d.title(),
+                d.encoding.name()
+            );
+            self.set_message(ui, msg);
+            return;
+        }
+        let Some(v) = ui.widget::<EditorView>(d.view) else {
+            return;
+        };
+        let buffer = v.editor().buffer().clone();
+        let revision = v.editor().revision();
+        let enc = d.encoding;
+        let id = d.id;
+        self.groups[g].docs[i].saving = true;
+        let Some(proxy) = self.proxy.clone() else {
+            return;
+        };
+        std::thread::Builder::new()
+            .name("patina-save".into())
+            .spawn(move || {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let result = save(&path, &buffer, enc).map_err(|e| e.to_string());
+                proxy(ShellMsg::Saved {
+                    doc: id,
+                    path,
+                    revision,
+                    result,
+                });
+            })
+            .ok();
+    }
+
+    fn save_all(&mut self, ui: &mut Ui) {
+        let mut todo = Vec::new();
+        for (g, grp) in self.groups.iter().enumerate() {
+            for (i, d) in grp.docs.iter().enumerate() {
+                let dirty = ui
+                    .widget::<EditorView>(d.view)
+                    .is_some_and(|v| v.editor().is_modified());
+                if dirty && d.path.is_some() {
+                    todo.push((g, i));
+                }
+            }
+        }
+        for (g, i) in todo {
+            self.save_doc(ui, g, i);
+        }
+    }
+
+    fn dirty_count(&self, ui: &Ui) -> usize {
+        self.groups
+            .iter()
+            .flat_map(|g| &g.docs)
+            .filter(|d| {
+                ui.widget::<EditorView>(d.view)
+                    .is_some_and(|v| v.editor().is_modified())
+            })
+            .count()
+    }
+
+    // ----- status bar ------------------------------------------------------------
+
+    fn set_message(&mut self, ui: &mut Ui, msg: impl Into<String>) {
+        let msg = msg.into();
+        tracing::info!("{msg}");
+        self.message = Some(msg);
+        self.update_status(ui);
+    }
+
+    fn update_status(&self, ui: &mut Ui) {
+        let set = |ui: &mut Ui, id: Option<WidgetId>, text: String| {
+            if let Some(id) = id {
+                ui.update::<Label, _>(id, |l| l.set_text(text));
+            }
+        };
+        let left = match &self.message {
+            Some(m) => m.clone(),
+            None => match self.active_doc() {
+                Some(d) => format!("{} › {}", self.folder_name(), d.title()),
+                None => self.folder_name(),
+            },
+        };
+        set(ui, self.ids.status_left, left);
+        let info = self.active_doc().and_then(|d| {
+            let v = ui.widget::<EditorView>(d.view)?;
+            let e = v.editor();
+            let (line, col) = e.caret_line_col();
+            let n = e.selections().len();
+            let mut pos = format!("Ln {}, Col {}", line + 1, col + 1);
+            if n > 1 {
+                pos.push_str(&format!(" ({n} selections)"));
+            }
+            if v.word_wrap() {
+                pos.push_str(" · Wrap");
+            }
+            let ind = e.indent;
+            let indent = if ind.insert_spaces {
+                format!("Spaces: {}", ind.tab_size)
+            } else {
+                format!("Tab Size: {}", ind.tab_size)
+            };
+            let mut enc = d.encoding.name().to_owned();
+            if d.encoding.bom {
+                enc.push_str(" with BOM");
+            }
+            let eol = match e.line_ending {
+                LineEnding::CrLf => "CRLF",
+                _ => "LF",
+            };
+            Some((pos, indent, enc, eol.to_owned()))
+        });
+        let (pos, indent, enc, eol) = info.unwrap_or_default();
+        set(ui, self.ids.status_pos, pos);
+        set(ui, self.ids.status_indent, indent);
+        set(ui, self.ids.status_encoding, enc);
+        set(ui, self.ids.status_eol, eol);
+    }
+
+    // ----- side bar and panel ---------------------------------------------------
+
+    fn show_view(&mut self, ui: &mut Ui, view: &str, toggle: bool) {
+        self.show_view_focus(ui, view, toggle, true);
+    }
+
+    fn show_view_focus(&mut self, ui: &mut Ui, view: &str, toggle: bool, focus: bool) {
+        let Some(k) = VIEWS.iter().position(|v| v.0 == view) else {
+            return;
+        };
+        let visible = self.layout.sidebar_visible;
+        if toggle && visible && self.layout.sidebar_view == view {
+            self.set_sidebar(ui, false);
+            return;
+        }
+        self.layout.sidebar_view = view.to_owned();
+        self.set_sidebar(ui, true);
+        for (i, &v) in self.ids.views.iter().enumerate() {
+            ui.set_hidden(v, i != k);
+        }
+        for (i, &b) in self.ids.activity_items.iter().enumerate() {
+            ui.update::<ActivityButton, _>(b, |a| a.active = i == k);
+            ui.request_paint(b);
+        }
+        if let Some(t) = self.ids.sidebar_title {
+            let title = VIEWS[k].1.to_uppercase();
+            ui.update::<Label, _>(t, |l| l.set_text(title));
+        }
+        if focus
+            && k == 0
+            && let Some(tree) = self.ids.tree
+        {
+            ui.focus_later(Some(tree));
+        }
+    }
+
+    fn set_sidebar(&mut self, ui: &mut Ui, visible: bool) {
+        self.layout.sidebar_visible = visible;
+        if let (Some(sb), Some(outer)) = (self.ids.sidebar, self.ids.outer) {
+            ui.set_hidden(sb, !visible);
+            ui.update::<Split, _>(outer, |s| s.set_track_hidden(0, !visible));
+            ui.request_layout(outer);
+        }
+        if !visible {
+            for &b in &self.ids.activity_items {
+                ui.update::<ActivityButton, _>(b, |a| a.active = false);
+                ui.request_paint(b);
+            }
+            if let (Some(f), Some(sb)) = (ui.focused(), self.ids.sidebar)
+                && ui.ancestors(f).any(|a| a == sb)
+            {
+                self.focus_editor(ui);
+            }
+        } else if let Some(k) = VIEWS.iter().position(|v| v.0 == self.layout.sidebar_view) {
+            for (i, &b) in self.ids.activity_items.iter().enumerate() {
+                ui.update::<ActivityButton, _>(b, |a| a.active = i == k);
+                ui.request_paint(b);
+            }
+        }
+    }
+
+    fn set_panel(&mut self, ui: &mut Ui, visible: bool) {
+        self.layout.panel_visible = visible;
+        if let (Some(p), Some(main)) = (self.ids.panel, self.ids.main) {
+            ui.set_hidden(p, !visible);
+            ui.update::<Split, _>(main, |s| s.set_track_hidden(1, !visible));
+            ui.request_layout(main);
+            if !visible
+                && let Some(f) = ui.focused()
+                && ui.ancestors(f).any(|a| a == p)
+            {
+                self.focus_editor(ui);
+            }
+        }
+    }
+
+    fn show_panel_view(&mut self, ui: &mut Ui, view: &str, toggle: bool) {
+        let Some(k) = PANEL_VIEWS.iter().position(|v| v.0 == view) else {
+            return;
+        };
+        if toggle && self.layout.panel_visible && self.layout.panel_view == view {
+            self.set_panel(ui, false);
+            return;
+        }
+        self.layout.panel_view = view.to_owned();
+        self.set_panel(ui, true);
+        for (i, &v) in self.ids.panel_views.iter().enumerate() {
+            ui.set_hidden(v, i != k);
+        }
+        if let Some(t) = self.ids.panel_tabs {
+            ui.update::<TabBar, _>(t, |b| b.set_active(Some(k)));
+            ui.request_paint(t);
+        }
+    }
+
+    fn focus_editor(&mut self, ui: &mut Ui) {
+        if let Some(v) = self.active_view() {
+            ui.focus_later(Some(v));
+        } else {
+            ui.focus_later(None);
+        }
+    }
+
+    // ----- explorer --------------------------------------------------------------
+
+    fn read_dir_async(&self, dir: PathBuf) {
+        let Some(proxy) = self.proxy.clone() else {
+            return;
+        };
+        std::thread::Builder::new()
+            .name("patina-list-dir".into())
+            .spawn(move || {
+                let r = crate::explorer::read_dir(&dir).map_err(|e| e.to_string());
+                proxy(ShellMsg::Dir(dir, r));
+            })
+            .ok();
+    }
+
+    fn refresh_tree(&self, ui: &mut Ui, selected: Option<usize>) {
+        if let Some(t) = self.ids.tree {
+            let model = self.explorer.model();
+            ui.update::<Tree, _>(t, |tree| tree.set_model(model, selected));
+            ui.request_paint(t);
+        }
+    }
+
+    // ----- palette ----------------------------------------------------------------
+
+    fn open_palette(&mut self, ui: &mut Ui, mode: PaletteMode) {
+        let (Some(p), Some(input)) = (self.ids.palette, self.ids.palette_input) else {
+            return;
+        };
+        self.close_menu(ui);
+        let prev = match &self.palette {
+            Some((_, _, prev)) => *prev,
+            None => ui.focus_target(),
+        };
+        let (placeholder, text) = match &mode {
+            PaletteMode::Commands => ("Type the name of a command".to_owned(), String::new()),
+            PaletteMode::Themes => ("Select Color Theme".to_owned(), String::new()),
+            PaletteMode::Import(_) => ("Import from".to_owned(), String::new()),
+            PaletteMode::SaveAs(id) => {
+                let name = self
+                    .find_doc(*id)
+                    .map(|(g, i)| self.groups[g].docs[i].title())
+                    .unwrap_or_else(|| "Untitled".into());
+                let base = self
+                    .config
+                    .folder
+                    .clone()
+                    .or_else(|| std::env::current_dir().ok())
+                    .unwrap_or_default();
+                (
+                    "Save As: type a path and press Enter".to_owned(),
+                    base.join(format!("{name}.txt")).display().to_string(),
+                )
+            }
+        };
+        ui.update::<TextInput, _>(input, |t| {
+            *t = TextInput::new().placeholder(placeholder).with_text(text);
+        });
+        ui.set_hidden(p, false);
+        self.palette = Some((mode, Vec::new(), prev));
+        self.filter_palette(ui);
+        ui.focus_later(Some(input));
+        ui.request_layout(p);
+    }
+
+    fn close_palette(&mut self, ui: &mut Ui) {
+        let Some((_, _, prev)) = self.palette.take() else {
+            return;
+        };
+        if let Some(p) = self.ids.palette {
+            ui.set_hidden(p, true);
+        }
+        match prev.filter(|&p| ui.contains(p) && !ui.is_hidden(p)) {
+            Some(p) => ui.focus_later(Some(p)),
+            None => self.focus_editor(ui),
+        }
+    }
+
+    fn filter_palette(&mut self, ui: &mut Ui) {
+        let (Some(input), Some(list)) = (self.ids.palette_input, self.ids.palette_list) else {
+            return;
+        };
+        let Some((mode, rows, _)) = &mut self.palette else {
+            return;
+        };
+        let query = ui
+            .widget::<TextInput>(input)
+            .map(|t| t.text().to_owned())
+            .unwrap_or_default();
+        let theme_name = self.settings.str("workbench.colorTheme").to_owned();
+        *rows = match mode {
+            PaletteMode::Commands => self
+                .registry
+                .search(&query)
+                .into_iter()
+                .map(
+                    |PaletteItem {
+                         id,
+                         label,
+                         positions,
+                         recent,
+                     }| Row {
+                        detail: self
+                            .keymap
+                            .binding_for(&id)
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| {
+                                if recent {
+                                    "recently used".into()
+                                } else {
+                                    String::new()
+                                }
+                            }),
+                        id,
+                        label,
+                        positions,
+                    },
+                )
+                .collect(),
+            PaletteMode::Themes => ["Verdigris Dark", "Verdigris Light"]
+                .iter()
+                .filter_map(|n| {
+                    let m = crate::fuzzy::fuzzy_match(&query, n)?;
+                    Some(Row {
+                        id: (*n).into(),
+                        label: (*n).into(),
+                        detail: if theme_for(&theme_name).name == theme_for(n).name {
+                            "current".into()
+                        } else {
+                            String::new()
+                        },
+                        positions: m.positions,
+                    })
+                })
+                .collect(),
+            PaletteMode::Import(dirs) => dirs
+                .iter()
+                .map(|d| Row {
+                    id: d.display().to_string(),
+                    label: d
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    detail: d.display().to_string(),
+                    positions: Vec::new(),
+                })
+                .collect(),
+            PaletteMode::SaveAs(_) => Vec::new(),
+        };
+        let model = Rows(rows.clone());
+        let any = !rows.is_empty();
+        ui.update::<VirtualList, _>(list, |l| {
+            l.set_model(model);
+            if any {
+                l.select(0);
+            }
+        });
+        let hide = matches!(mode, PaletteMode::SaveAs(_));
+        ui.set_hidden(list, hide);
+        ui.request_paint(list);
+    }
+
+    fn palette_move(&mut self, ui: &mut Ui, delta: isize) {
+        let Some(list) = self.ids.palette_list else {
+            return;
+        };
+        ui.update::<VirtualList, _>(list, |l| {
+            let n = l.len();
+            if n == 0 {
+                return;
+            }
+            let page = ((340.0 / l.row_height()).floor() as isize - 1).max(1);
+            let d = match delta {
+                2 => page,
+                -2 => -page,
+                d => d,
+            };
+            let cur = l.selected().map(|s| s as isize).unwrap_or(-1);
+            let next = if d.abs() == 1 {
+                (cur + d).rem_euclid(n as isize)
+            } else {
+                (cur + d).clamp(0, n as isize - 1)
+            };
+            l.select(next as usize);
+        });
+        ui.request_paint(list);
+    }
+
+    fn palette_accept(&mut self, ui: &mut Ui, index: Option<usize>) {
+        let Some((mode, rows, _)) = self.palette.clone() else {
+            return;
+        };
+        let sel = index.or_else(|| {
+            self.ids
+                .palette_list
+                .and_then(|l| ui.widget::<VirtualList>(l))
+                .and_then(|l| l.selected())
+        });
+        if let PaletteMode::SaveAs(id) = mode {
+            let text = self
+                .ids
+                .palette_input
+                .and_then(|i| ui.widget::<TextInput>(i))
+                .map(|t| t.text().trim().to_owned())
+                .unwrap_or_default();
+            self.close_palette(ui);
+            if text.is_empty() {
+                return;
+            }
+            let mut path = PathBuf::from(text);
+            if path.is_relative()
+                && let Some(f) = &self.config.folder
+            {
+                path = f.join(path);
+            }
+            if let Some((g, i)) = self.find_doc(id) {
+                let d = &mut self.groups[g].docs[i];
+                d.path = Some(path.clone());
+                d.untitled = None;
+                let title = d.title();
+                let view = d.view;
+                ui.update::<EditorView, _>(view, |v| {
+                    v.set_label(title);
+                    v.comment_prefix = comment_prefix(&path);
+                });
+                self.save_doc(ui, g, i);
+                self.refresh_tabs(ui);
+            }
+            return;
+        }
+        let Some(row) = sel.and_then(|i| rows.get(i)).cloned() else {
+            return;
+        };
+        self.close_palette(ui);
+        match mode {
+            PaletteMode::Commands => {
+                self.registry.used(&row.id);
+                self.run(ui, &row.id, None);
+            }
+            PaletteMode::Themes => self.set_theme_setting(ui, &row.id),
+            PaletteMode::Import(_) => self.import_from(ui, &PathBuf::from(&row.id)),
+            PaletteMode::SaveAs(_) => {}
+        }
+    }
+
+    fn set_theme_setting(&mut self, ui: &mut Ui, name: &str) {
+        let Some(dir) = self.config.config_dir.clone() else {
+            ui.set_theme(theme_for(name));
+            return;
+        };
+        let path = settings::user_settings_path(&dir);
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let text = settings::set_string_in_text(&old, "workbench.colorTheme", name);
+        let r = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, text));
+        match r {
+            Ok(()) => self.reload_settings(ui),
+            Err(e) => {
+                ui.set_theme(theme_for(name));
+                self.set_message(ui, format!("Cannot write {}: {e}", path.display()));
+            }
+        }
+    }
+
+    fn import_from(&mut self, ui: &mut Ui, src: &Path) {
+        let Some(dir) = self.config.config_dir.clone() else {
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.set_message(ui, format!("Cannot create {}: {e}", dir.display()));
+            return;
+        }
+        let report = crate::import::import(src, &dir);
+        self.reload_settings(ui);
+        self.set_message(ui, report.summary());
+    }
+
+    // ----- menus and prompts ------------------------------------------------------
+
+    fn open_menu(
+        &mut self,
+        ui: &mut Ui,
+        title: &str,
+        items: Vec<MenuItem>,
+        kind: MenuKind,
+        at: Option<patina_ui::geom::Point>,
+    ) {
+        self.close_menu(ui);
+        let Some(root) = self.ids.root else { return };
+        let t = ui.theme().clone();
+        let anchor = match at {
+            Some(p) => Anchor::At(p),
+            None => Anchor::TopCenter { y: 80.0 },
+        };
+        let popup = ui.add_to(root, Popup::new(title, anchor));
+        let parent = if at.is_none() {
+            // A prompt: the question above the choices.
+            let frame = ui.add_to(
+                popup,
+                Container::column()
+                    .background(|c| c.surface_raised)
+                    .radius(t.radii.md)
+                    .separators(Sides {
+                        top: true,
+                        right: true,
+                        bottom: true,
+                        left: true,
+                    })
+                    .with_style(|st| {
+                        st.padding = pad(t.spacing.lg, t.spacing.md);
+                        st.gap = gap(t.spacing.md);
+                        st.max_size.width = taffy::LengthPercentageAuto::length(460.0);
+                    }),
+            );
+            ui.add_to(frame, Label::new(title).wrap());
+            frame
+        } else {
+            popup
+        };
+        let menu = ui.add_to(parent, Menu::new(title, items));
+        let prev = ui.focus_target();
+        ui.focus_later(Some(menu));
+        self.menu = Some((popup, menu, kind, prev));
+    }
+
+    fn close_menu(&mut self, ui: &mut Ui) -> Option<MenuKind> {
+        let (popup, _, kind, prev) = self.menu.take()?;
+        ui.remove(popup);
+        match prev.filter(|&p| ui.contains(p)) {
+            Some(p) => ui.focus_later(Some(p)),
+            None => self.focus_editor(ui),
+        }
+        Some(kind)
+    }
+
+    fn gear_menu(&mut self, ui: &mut Ui) {
+        let entries: &[Option<&str>] = &[
+            Some("workbench.action.showCommands"),
+            None,
+            Some("workbench.action.openSettingsJson"),
+            Some("workbench.action.openGlobalKeybindingsFile"),
+            Some("workbench.action.selectTheme"),
+            None,
+            Some("patina.importVSCodeSettings"),
+        ];
+        let mut items = Vec::new();
+        let mut cmds = Vec::new();
+        for e in entries {
+            match e {
+                None => {
+                    items.push(MenuItem::Separator);
+                    cmds.push(None);
+                }
+                Some(id) => {
+                    let label = self
+                        .registry
+                        .get(id)
+                        .map(|c| c.title.clone())
+                        .unwrap_or_else(|| (*id).to_owned());
+                    let hint = self
+                        .keymap
+                        .binding_for(id)
+                        .map(|c| c.to_string())
+                        .unwrap_or_default();
+                    items.push(MenuItem::command(label, hint));
+                    cmds.push(Some((*id).to_owned()));
+                }
+            }
+        }
+        let at = self
+            .ids
+            .gear
+            .and_then(|g| ui.rect(g))
+            .map(|r| patina_ui::geom::Point::new(r.right() + 2.0, r.y));
+        self.open_menu(ui, "Manage", items, MenuKind::Commands(cmds), at);
+    }
+
+    fn menu_chosen(&mut self, ui: &mut Ui, i: usize) {
+        let Some(kind) = self.close_menu(ui) else {
+            return;
+        };
+        match kind {
+            MenuKind::Commands(cmds) => {
+                if let Some(Some(id)) = cmds.get(i) {
+                    self.run(ui, &id.clone(), None);
+                }
+            }
+            MenuKind::CloseDoc(id) => {
+                let Some((g, k)) = self.find_doc(id) else {
+                    return;
+                };
+                match i {
+                    0 => {
+                        // Save, then close once saved.
+                        let has_path = self.groups[g].docs[k].path.is_some();
+                        self.save_doc(ui, g, k);
+                        if has_path {
+                            self.close_after_save.insert(id);
+                        }
+                    }
+                    1 => self.close_doc(ui, g, k, true),
+                    _ => {}
+                }
+            }
+            MenuKind::Quit => match i {
+                0 => {
+                    self.quit_after_save = true;
+                    self.save_all(ui);
+                    if self.dirty_count(ui) == 0 {
+                        ui.request_exit();
+                    }
+                }
+                1 => {
+                    self.discard_on_quit = true;
+                    ui.request_exit();
+                }
+                _ => {}
+            },
+        }
+    }
+
+    // ----- commands ---------------------------------------------------------------
+
+    /// Runs a command by ID.
+    pub fn run_command(&mut self, ui: &mut Ui, id: &str) {
+        self.run(ui, id, None);
+    }
+
+    fn run(&mut self, ui: &mut Ui, id: &str, args: Option<Json>) {
+        tracing::debug!(id, "command");
+        if !id.starts_with("workbench.action.quickOpen")
+            && id != "workbench.action.acceptSelectedQuickOpenItem"
+            && id != "workbench.action.closeQuickOpen"
+            && id != "workbench.action.showCommands"
+        {
+            self.message = None;
+        }
+        let cfg = self.config.config_dir.clone();
+        match id {
+            "workbench.action.showCommands" => self.open_palette(ui, PaletteMode::Commands),
+            "workbench.action.closeQuickOpen" => self.close_palette(ui),
+            "workbench.action.quickOpenSelectNext" => self.palette_move(ui, 1),
+            "workbench.action.quickOpenSelectPrevious" => self.palette_move(ui, -1),
+            "workbench.action.quickOpenPageNext" => self.palette_move(ui, 2),
+            "workbench.action.quickOpenPagePrevious" => self.palette_move(ui, -2),
+            "workbench.action.acceptSelectedQuickOpenItem" => self.palette_accept(ui, None),
+            "workbench.action.toggleSidebarVisibility" => {
+                let v = !self.layout.sidebar_visible;
+                if v {
+                    let view = self.layout.sidebar_view.clone();
+                    self.show_view(ui, &view, false);
+                } else {
+                    self.set_sidebar(ui, false);
+                }
+            }
+            "workbench.action.focusSideBar" => {
+                let view = self.layout.sidebar_view.clone();
+                self.show_view(ui, &view, false);
+            }
+            "workbench.action.togglePanel" => {
+                let v = !self.layout.panel_visible;
+                if v {
+                    let view = self.layout.panel_view.clone();
+                    self.show_panel_view(ui, &view, false);
+                } else {
+                    self.set_panel(ui, false);
+                }
+            }
+            "workbench.action.toggleStatusbarVisibility"
+            | "workbench.action.toggleActivityBarVisibility" => {
+                let target = if id.contains("Statusbar") {
+                    self.ids.status
+                } else {
+                    self.ids.activity
+                };
+                if let Some(t) = target {
+                    let h = ui.is_hidden(t);
+                    ui.set_hidden(t, !h);
+                }
+            }
+            "workbench.view.explorer"
+            | "workbench.view.search"
+            | "workbench.view.scm"
+            | "workbench.view.extensions" => self.show_view(ui, id, false),
+            "workbench.actions.view.problems" => {
+                self.show_panel_view(ui, "workbench.panel.markers", false)
+            }
+            "workbench.action.output.toggleOutput" => {
+                self.show_panel_view(ui, "workbench.panel.output", true)
+            }
+            "workbench.action.splitEditor" | "workbench.action.splitEditorRight" => {
+                self.split(ui, false)
+            }
+            "workbench.action.splitEditorDown" => self.split(ui, true),
+            "workbench.action.focusFirstEditorGroup" => self.focus_group(ui, 0),
+            "workbench.action.focusSecondEditorGroup" => self.focus_group(ui, 1),
+            "workbench.action.focusThirdEditorGroup" => self.focus_group(ui, 2),
+            "workbench.action.focusLeftGroup" => {
+                let g = self.active_group.saturating_sub(1);
+                self.focus_group(ui, g);
+            }
+            "workbench.action.focusRightGroup" => {
+                let g = (self.active_group + 1).min(self.groups.len() - 1);
+                self.focus_group(ui, g);
+            }
+            "workbench.action.closeActiveEditor" => {
+                let g = self.active_group;
+                if let Some(i) = self.groups.get(g).and_then(|grp| grp.active) {
+                    self.close_doc(ui, g, i, false);
+                } else if self.groups.len() > 1 {
+                    self.remove_group(ui, g);
+                    let ag = self.active_group;
+                    self.focus_group(ui, ag);
+                }
+            }
+            "workbench.action.closeEditorsInGroup" | "workbench.action.closeAllEditors" => {
+                let groups: Vec<usize> = if id.ends_with("InGroup") {
+                    vec![self.active_group]
+                } else {
+                    (0..self.groups.len()).rev().collect()
+                };
+                for g in groups {
+                    self.close_clean_in_group(ui, g);
+                }
+                if self.dirty_count(ui) > 0 {
+                    self.set_message(ui, "Editors with unsaved changes were kept open");
+                }
+            }
+            "workbench.action.closeEditorsInOtherGroups" => {
+                let keep = self.active_group;
+                for g in (0..self.groups.len()).rev() {
+                    if g != keep {
+                        self.close_clean_in_group(ui, g);
+                    }
+                }
+            }
+            "workbench.action.nextEditor" => self.cycle_editor(ui, true),
+            "workbench.action.previousEditor" => self.cycle_editor(ui, false),
+            "workbench.action.moveEditorLeftInGroup" => self.move_in_group(ui, false),
+            "workbench.action.moveEditorRightInGroup" => self.move_in_group(ui, true),
+            "workbench.action.moveEditorToNextGroup"
+            | "workbench.action.moveEditorToPreviousGroup" => {
+                let g = self.active_group;
+                if let Some(i) = self.groups[g].active {
+                    let next = id.ends_with("NextGroup");
+                    if next && g + 1 >= self.groups.len() {
+                        if self.groups.len() < MAX_GROUPS && self.groups[g].docs.len() > 1 {
+                            let ng = self.add_group(ui, g + 1, 1.0);
+                            self.move_doc(ui, g, i, ng);
+                        }
+                    } else if next {
+                        self.move_doc(ui, g, i, g + 1);
+                    } else if g > 0 {
+                        self.move_doc(ui, g, i, g - 1);
+                    }
+                }
+            }
+            "workbench.action.evenEditorWidths" => {
+                if let Some(e) = self.ids.editors {
+                    ui.update::<Split, _>(e, |s| s.even_out());
+                    ui.request_layout(e);
+                }
+            }
+            "workbench.action.files.newUntitledFile" => self.new_untitled(ui, ""),
+            "workbench.action.files.save" => {
+                let g = self.active_group;
+                if let Some(i) = self.groups.get(g).and_then(|grp| grp.active) {
+                    self.save_doc(ui, g, i);
+                }
+            }
+            "workbench.action.files.saveAll" => self.save_all(ui),
+            "workbench.action.files.revert" => {
+                if let Some(d) = self.active_doc()
+                    && let Some(p) = d.path.clone()
+                {
+                    let (g, i) = (
+                        self.active_group,
+                        self.groups[self.active_group].active.unwrap_or(0),
+                    );
+                    self.close_doc(ui, g, i, true);
+                    self.open_path(ui, g, p, true);
+                }
+            }
+            "workbench.action.openSettingsJson" => match cfg {
+                Some(d) => {
+                    let g = self.active_group;
+                    self.open_path(ui, g, settings::user_settings_path(&d), true);
+                }
+                None => self.set_message(ui, "No config directory"),
+            },
+            "workbench.action.openWorkspaceSettingsFile" => match self.config.folder.clone() {
+                Some(f) => {
+                    let g = self.active_group;
+                    self.open_path(ui, g, settings::workspace_settings_path(&f), true);
+                }
+                None => self.set_message(ui, "Open a folder to use workspace settings"),
+            },
+            "workbench.action.openGlobalKeybindingsFile" => match cfg {
+                Some(d) => {
+                    let g = self.active_group;
+                    self.open_path(ui, g, settings::user_keybindings_path(&d), true);
+                }
+                None => self.set_message(ui, "No config directory"),
+            },
+            "workbench.action.openDefaultKeybindingsFile" => {
+                let text = self.default_keybindings_text();
+                self.new_untitled(ui, &text);
+            }
+            "workbench.action.openDefaultSettingsFile" => {
+                let text = self.settings.defaults_document();
+                self.new_untitled(ui, &text);
+            }
+            "workbench.action.selectTheme" => self.open_palette(ui, PaletteMode::Themes),
+            "workbench.action.toggleLightDarkThemes" => {
+                let next = if ui.theme().kind == patina_ui::theme::ThemeKind::Dark {
+                    "Verdigris Light"
+                } else {
+                    "Verdigris Dark"
+                };
+                self.set_theme_setting(ui, next);
+            }
+            "patina.importVSCodeSettings" => {
+                let dirs = crate::import::find_vscode_user_dirs();
+                if dirs.is_empty() {
+                    self.set_message(ui, "No VS Code, VSCodium or Code - OSS settings found");
+                } else {
+                    self.open_palette(ui, PaletteMode::Import(dirs));
+                }
+            }
+            "workbench.action.reloadSettings" => self.reload_settings(ui),
+            "workbench.action.quit" => {
+                if self.close_requested(ui) {
+                    ui.request_exit();
+                }
+            }
+            _ => {
+                // Editor commands go to the focused (or active) editor.
+                let target = ui
+                    .focused()
+                    .filter(|&f| self.find_view(f).is_some())
+                    .or_else(|| self.active_view());
+                let known = patina_editor::Command::from_id(id, Some("x")).is_some();
+                match target {
+                    Some(v) if known => {
+                        let arg = args
+                            .as_ref()
+                            .and_then(|a| a.get("text"))
+                            .and_then(Json::as_str)
+                            .map(str::to_owned);
+                        ui.post(
+                            v,
+                            Event::Command {
+                                id: id.to_owned(),
+                                arg,
+                            },
+                        );
+                    }
+                    _ if known => {}
+                    _ => self.set_message(ui, format!("Command '{id}' not found")),
+                }
+            }
+        }
+        self.update_status(ui);
+    }
+
+    fn close_clean_in_group(&mut self, ui: &mut Ui, g: usize) {
+        if g >= self.groups.len() {
+            return;
+        }
+        let mut i = self.groups[g].docs.len();
+        while i > 0 {
+            i -= 1;
+            if g >= self.groups.len() {
+                return;
+            }
+            let d = &self.groups[g].docs[i];
+            let dirty = ui
+                .widget::<EditorView>(d.view)
+                .is_some_and(|v| v.editor().is_modified());
+            if !dirty {
+                self.close_doc(ui, g, i, true);
+            }
+        }
+    }
+
+    fn default_keybindings_text(&self) -> String {
+        let mut out = String::from(
+            "// Patina's default keybindings (read only; copy rules to\n// keybindings.json to change them).\n[\n",
+        );
+        let rules: Vec<_> = self.keymap.rules().iter().filter(|r| !r.user).collect();
+        for (i, r) in rules.iter().enumerate() {
+            let mut obj = serde_json::Map::new();
+            obj.insert("key".into(), Json::String(r.chord_source()));
+            obj.insert("command".into(), Json::String(r.command.clone()));
+            if !r.when_src.is_empty() {
+                obj.insert("when".into(), Json::String(r.when_src.clone()));
+            }
+            let comma = if i + 1 < rules.len() { "," } else { "" };
+            out.push_str(&format!("  {}{comma}\n", Json::Object(obj)));
+        }
+        out.push_str("]\n");
+        out
+    }
+
+    /// Builds the widget tree and starts loading (the shared part of
+    /// `App::build` and tests).
+    fn setup(&mut self, ui: &mut Ui, tx: Sender) {
+        self.proxy = Some(tx);
+        ui.set_theme(self.theme());
+        self.build_layout(ui);
+        self.restore(ui);
+        self.apply_settings(ui);
+        if let Some(f) = self.config.file.clone() {
+            let g = self.active_group;
+            self.open_path(ui, g, f, true);
+        }
+        if let Some(root) = self.config.folder.clone() {
+            self.explorer.mark_loading(&root);
+            self.read_dir_async(root);
+        }
+        if self.active_view().is_none() && self.config.folder.is_none() {
+            // Start typing right away in an empty window.
+            self.new_untitled(ui, "");
+        }
+        if !self.problems.is_empty() {
+            let msg = format!("Settings problems: {}", self.problems.join("; "));
+            self.set_message(ui, msg);
+        }
+        // Focus the active editor (now, or when its file has loaded).
+        let ag = self.active_group;
+        if let Some(a) = self.groups.get(ag).and_then(|g| g.active) {
+            let d = &mut self.groups[ag].docs[a];
+            if d.loading {
+                d.focus_on_load = true;
+            } else {
+                ui.focus_later(Some(d.view));
+            }
+        }
+        self.refresh_tabs(ui);
+        self.update_status(ui);
+    }
+
+    // ----- context keys -----------------------------------------------------------
+
+    fn context(&self, ui: &Ui) -> Context {
+        let mut c = Context::new();
+        c.set("isLinux", cfg!(target_os = "linux"));
+        c.set("isMac", cfg!(target_os = "macos"));
+        c.set("isWindows", cfg!(windows));
+        c.set("sideBarVisible", self.layout.sidebar_visible);
+        c.set("panelVisible", self.layout.panel_visible);
+        c.set("inQuickOpen", self.palette.is_some());
+        c.set("activeEditorGroupIndex", self.active_group + 1);
+        c.set("editorGroupCount", self.groups.len());
+        c.set("multipleEditorGroups", self.groups.len() > 1);
+        c.set("editorIsOpen", self.active_doc().is_some());
+        c.set("activeViewlet", self.layout.sidebar_view.as_str());
+        c.set("activePanel", self.layout.panel_view.as_str());
+        if let Some(f) = ui.focused() {
+            if let Some((g, i)) = self.find_view(f) {
+                let d = &self.groups[g].docs[i];
+                c.set("editorFocus", true);
+                c.set("editorTextFocus", true);
+                c.set("textInputFocus", true);
+                c.set("editorReadonly", false);
+                if let Some(v) = ui.widget::<EditorView>(f) {
+                    let sels = v.editor().selections();
+                    c.set("editorHasMultipleSelections", sels.len() > 1);
+                    c.set("editorHasSelection", sels.iter().any(|s| !s.is_empty()));
+                    c.set("activeEditorIsDirty", v.editor().is_modified());
+                }
+                if let Some(p) = &d.path {
+                    if let Some(n) = p.file_name() {
+                        c.set("resourceFilename", n.to_string_lossy().into_owned());
+                    }
+                    if let Some(e) = p.extension() {
+                        c.set("resourceExtname", format!(".{}", e.to_string_lossy()));
+                    }
+                    c.set("resourcePath", p.display().to_string());
+                }
+                c.set(
+                    "resourceScheme",
+                    if d.path.is_some() { "file" } else { "untitled" },
+                );
+            } else if Some(f) == self.ids.palette_input {
+                c.set("inputFocus", true);
+                c.set("textInputFocus", true);
+            } else {
+                if let Some(sb) = self.ids.sidebar
+                    && ui.ancestors(f).any(|a| a == sb)
+                {
+                    c.set("sideBarFocus", true);
+                    c.set("filesExplorerFocus", Some(f) == self.ids.tree);
+                    c.set("listFocus", Some(f) == self.ids.tree);
+                }
+                if let Some(p) = self.ids.panel
+                    && ui.ancestors(f).any(|a| a == p)
+                {
+                    c.set("panelFocus", true);
+                }
+                if ui.widget::<TextInput>(f).is_some() {
+                    c.set("inputFocus", true);
+                    c.set("textInputFocus", true);
+                }
+            }
+        }
+        for k in self.settings.keys() {
+            let v = match self.settings.get(&k) {
+                Some(Json::Bool(b)) => Value::Bool(*b),
+                Some(Json::Number(n)) => Value::Num(n.as_f64().unwrap_or(0.0)),
+                Some(Json::String(s)) => Value::Str(s.clone()),
+                _ => continue,
+            };
+            c.set(format!("config.{k}"), v);
+        }
+        c
+    }
+
+    // ----- layout state -------------------------------------------------------------
+
+    fn capture_layout(&self, ui: &Ui) -> LayoutState {
+        let mut l = self.layout.clone();
+        if let Some(Track::Fixed(w)) = self
+            .ids
+            .outer
+            .and_then(|o| ui.widget::<Split>(o))
+            .and_then(|s| s.tracks().first().copied())
+        {
+            l.sidebar_width = w;
+        }
+        if let Some(Track::Fixed(h)) = self
+            .ids
+            .main
+            .and_then(|o| ui.widget::<Split>(o))
+            .and_then(|s| s.tracks().get(1).copied())
+        {
+            l.panel_height = h;
+        }
+        let weights: Vec<f32> = self
+            .ids
+            .editors
+            .and_then(|e| ui.widget::<Split>(e))
+            .map(|s| {
+                s.tracks()
+                    .iter()
+                    .map(|t| match t {
+                        Track::Flex(w) => *w,
+                        Track::Fixed(_) => 1.0,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        l.groups = self
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(g, grp)| {
+                let files: Vec<PathBuf> = grp.docs.iter().filter_map(|d| d.path.clone()).collect();
+                let active = grp
+                    .active
+                    .and_then(|a| grp.docs.get(a))
+                    .and_then(|d| d.path.as_ref())
+                    .and_then(|p| files.iter().position(|f| f == p))
+                    .unwrap_or(0);
+                GroupState {
+                    files,
+                    active,
+                    weight: weights.get(g).copied().unwrap_or(1.0),
+                }
+            })
+            .collect();
+        l.active_group = self.active_group;
+        l
+    }
+
+    fn restore(&mut self, ui: &mut Ui) {
+        let layout = self.layout.clone();
+        for (g, gs) in layout.groups.iter().enumerate() {
+            let g = self.add_group(ui, g, gs.weight);
+            for f in &gs.files {
+                if f.is_file() {
+                    self.open_path(ui, g, f.clone(), false);
+                }
+            }
+            let n = self.groups[g].docs.len();
+            if n > 0 {
+                self.activate(ui, g, gs.active.min(n - 1), false);
+            }
+        }
+        if self.groups.is_empty() {
+            self.add_group(ui, 0, 1.0);
+        }
+        // Groups whose files are all gone collapse into the first one.
+        let mut g = self.groups.len();
+        while g > 1 {
+            g -= 1;
+            if self.groups[g].docs.is_empty() {
+                self.remove_group(ui, g);
+            }
+        }
+        self.active_group = layout.active_group.min(self.groups.len() - 1);
+        let view = layout.sidebar_view.clone();
+        self.show_view_focus(ui, &view, false, false);
+        if !layout.sidebar_visible {
+            self.set_sidebar(ui, false);
+        }
+        let pv = layout.panel_view.clone();
+        self.show_panel_view(ui, &pv, false);
+        if !layout.panel_visible {
+            self.set_panel(ui, false);
+        }
+    }
+
+    fn save_state(&self, ui: &Ui) {
+        let Some(dir) = &self.config.state_dir else {
+            return;
+        };
+        if self.config.fresh_layout {
+            return;
+        }
+        if let Err(e) = state::save_layout(dir, &self.capture_layout(ui)) {
+            tracing::warn!("cannot save the layout: {e}");
+        }
+        let g = GlobalState {
+            recent_commands: self.registry.recent().to_vec(),
+        };
+        if let Err(e) = state::save_global(dir, &g) {
+            tracing::warn!("cannot save state: {e}");
+        }
+    }
+
+    /// The group whose widget contains `id`.
+    fn group_of(&self, ui: &Ui, id: WidgetId) -> Option<usize> {
+        let anc: Vec<WidgetId> = ui.ancestors(id).collect();
+        self.groups.iter().position(|g| anc.contains(&g.root))
+    }
+
+    fn after_change(&mut self, ui: &mut Ui, view: WidgetId) {
+        let Some((g, i)) = self.find_view(view) else {
+            return;
+        };
+        let dirty = ui
+            .widget::<EditorView>(view)
+            .is_some_and(|v| v.editor().is_modified());
+        if dirty != self.groups[g].docs[i].shown_dirty {
+            self.refresh_tabs(ui);
+        }
+        if g == self.active_group {
+            self.update_status(ui);
+        }
+    }
+}
+
+impl App for Shell {
+    type Message = ShellMsg;
+
+    fn build(&mut self, ui: &mut Ui, proxy: Proxy<ShellMsg>) {
+        self.setup(ui, std::sync::Arc::new(move |m| proxy.send(m)));
+    }
+
+    fn key(&mut self, ui: &mut Ui, k: &KeyEvent) -> bool {
+        let Some(press) = KeyPress::from_event(k) else {
+            return false;
+        };
+        if self.keymap.pending().is_none() && !self.first_keys.contains(&press) {
+            return false;
+        }
+        let cx = self.context(ui);
+        match self.keymap.resolve(&press, &cx) {
+            Resolution::NoMatch => false,
+            Resolution::Pending(p) => {
+                self.set_message(
+                    ui,
+                    format!("({p}) was pressed. Waiting for second key of chord…"),
+                );
+                true
+            }
+            Resolution::ChordFailed(c) => {
+                self.set_message(ui, format!("The key combination ({c}) is not a command."));
+                true
+            }
+            Resolution::Command { command, args } => {
+                self.run(ui, &command, args);
+                true
+            }
         }
     }
 
     fn action(&mut self, ui: &mut Ui, action: Action) {
-        let src = Some(action.source);
-        match action.kind {
-            ActionKind::Clicked if src == self.ids.theme_button => {
-                let next = ui.theme().toggled();
-                let label = theme_label(&next);
-                let icon = theme_icon(&next);
-                ui.set_theme(next);
-                if let Some(b) = self.ids.theme_button {
-                    ui.update::<Button, _>(b, |b| {
-                        b.set_label(label);
-                        b.set_icon(Some(icon));
-                    });
+        let src = action.source;
+        let ids = &self.ids;
+        // Activity bar.
+        if action.kind == ActionKind::Clicked {
+            if let Some(k) = ids.activity_items.iter().position(|&b| b == src) {
+                self.show_view(ui, VIEWS[k].0, true);
+                return;
+            }
+            if Some(src) == ids.gear {
+                self.gear_menu(ui);
+                return;
+            }
+        }
+        // Palette.
+        if Some(src) == ids.palette_input {
+            match action.kind {
+                ActionKind::TextChanged => self.filter_palette(ui),
+                ActionKind::Submitted => self.palette_accept(ui, None),
+                _ => {}
+            }
+            return;
+        }
+        if Some(src) == ids.palette_list {
+            if let ActionKind::Activated(i) = action.kind {
+                self.palette_accept(ui, Some(i));
+            }
+            return;
+        }
+        if Some(src) == ids.palette {
+            if action.kind == ActionKind::Dismissed {
+                self.close_palette(ui);
+            }
+            return;
+        }
+        // Menus.
+        if let Some((popup, menu, _, _)) = &self.menu {
+            let (popup, menu) = (*popup, *menu);
+            if src == popup && action.kind == ActionKind::Dismissed {
+                self.close_menu(ui);
+                return;
+            }
+            if src == menu
+                && let ActionKind::Activated(i) = action.kind
+            {
+                self.menu_chosen(ui, i);
+                return;
+            }
+        }
+        // Explorer.
+        if Some(src) == ids.tree {
+            match action.kind {
+                ActionKind::Expanded(i, open) => {
+                    if let Some(dir) = self.explorer.set_expanded(i, open) {
+                        self.read_dir_async(dir);
+                    }
+                    self.refresh_tree(ui, Some(i));
                 }
-            }
-            ActionKind::Activated(i) if src == self.ids.list => {
-                if let (Some(dir), Some(name)) = (&self.config.folder, self.entries.get(i))
-                    && !name.ends_with('/')
-                {
-                    let path = dir.join(name);
-                    self.open(path);
+                ActionKind::Activated(i) => {
+                    if let Some(row) = self.explorer.row(i).cloned() {
+                        let g = self.active_group;
+                        self.open_path(ui, g, row.path, false);
+                    }
                 }
+                _ => {}
             }
-            ActionKind::TextChanged | ActionKind::CaretMoved if src == self.editor.get() => {
-                self.update_status(ui);
+            return;
+        }
+        // Panel tabs.
+        if Some(src) == ids.panel_tabs {
+            if let ActionKind::TabSelected(i) = action.kind
+                && let Some(v) = PANEL_VIEWS.get(i)
+            {
+                self.show_panel_view(ui, v.0, false);
             }
-            _ => {}
+            return;
+        }
+        // Editor groups.
+        if let Some(g) = self.groups.iter().position(|grp| grp.tabs == src) {
+            match action.kind {
+                ActionKind::TabSelected(i) => self.activate(ui, g, i, true),
+                ActionKind::TabClosed(i) => self.close_doc(ui, g, i, false),
+                ActionKind::TabMoved { from, to } => {
+                    let grp = &mut self.groups[g];
+                    if from < grp.docs.len() && to < grp.docs.len() {
+                        let active_id = grp.active.map(|a| grp.docs[a].id);
+                        let d = grp.docs.remove(from);
+                        grp.docs.insert(to, d);
+                        grp.active =
+                            active_id.and_then(|id| grp.docs.iter().position(|d| d.id == id));
+                        self.refresh_tabs(ui);
+                    }
+                }
+                ActionKind::TabDropped(i) => {
+                    let target = ui
+                        .pointer()
+                        .and_then(|p| ui.hit_test(p))
+                        .and_then(|h| self.group_of(ui, h));
+                    if let Some(to) = target {
+                        self.move_doc(ui, g, i, to);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        // Editors.
+        if self.find_view(src).is_some() {
+            match action.kind {
+                ActionKind::TextChanged | ActionKind::CaretMoved => {
+                    if self.message.take().is_some() {
+                        self.update_status(ui);
+                    }
+                    self.after_change(ui, src);
+                }
+                ActionKind::Focused => {
+                    if let Some((g, _)) = self.find_view(src)
+                        && g != self.active_group
+                    {
+                        self.active_group = g;
+                        self.refresh_tabs(ui);
+                    }
+                    self.update_status(ui);
+                }
+                _ => {}
+            }
         }
     }
 
     fn ready(&self, _ui: &Ui) -> bool {
-        !self.loading
+        !self.groups.iter().flat_map(|g| &g.docs).any(|d| d.loading)
     }
 
     fn message(&mut self, ui: &mut Ui, msg: ShellMsg) {
         match msg {
-            ShellMsg::Loaded(path, r, took) => {
-                self.loading = false;
-                let Some(id) = self.editor.get() else { return };
-                match r {
-                    Ok(editor) => {
+            ShellMsg::Dir(dir, r) => match r {
+                Ok(entries) => {
+                    let sel = self
+                        .ids
+                        .tree
+                        .and_then(|t| ui.widget::<Tree>(t))
+                        .and_then(|t| t.selected());
+                    self.explorer.loaded(dir, entries);
+                    self.refresh_tree(ui, sel);
+                }
+                Err(e) => {
+                    self.explorer.loaded(dir.clone(), Vec::new());
+                    self.set_message(ui, format!("Cannot read {}: {e}", dir.display()));
+                }
+            },
+            ShellMsg::Loaded {
+                doc,
+                path,
+                result,
+                took,
+            } => {
+                let Some((g, i)) = self.find_doc(doc) else {
+                    return;
+                };
+                self.groups[g].docs[i].loading = false;
+                let view = self.groups[g].docs[i].view;
+                match result {
+                    Ok(l) => {
                         tracing::info!(
                             path = %path.display(),
                             ms = took.as_secs_f64() * 1e3,
-                            lines = editor.buffer().len_lines(),
+                            lines = l.editor.buffer().len_lines(),
                             "file loaded"
                         );
-                        let label = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let prefix = comment_prefix(&path);
-                        ui.update::<EditorView, _>(id, |v| {
-                            v.set_editor(*editor);
-                            v.set_label(label);
-                            v.comment_prefix = prefix;
-                        });
-                        self.file = Some(path);
-                        ui.set_focus(Some(id), &mut patina_ui::MonoMeasure);
-                        ui.request_paint(id);
+                        let Loaded {
+                            mut editor,
+                            encoding,
+                            read_only,
+                            lossy,
+                        } = *l;
+                        let indent = self.indent();
+                        editor.indent = indent;
+                        ui.update::<EditorView, _>(view, |v| v.set_editor(editor));
+                        let d = &mut self.groups[g].docs[i];
+                        d.encoding = encoding;
+                        d.read_only = read_only;
+                        d.lossy = lossy;
+                        if lossy {
+                            let msg = format!(
+                                "{} is not valid {}; shown with replacement characters and not saved",
+                                path.display(),
+                                encoding.name()
+                            );
+                            self.set_message(ui, msg);
+                        }
+                        let wanted = std::mem::take(&mut self.groups[g].docs[i].focus_on_load);
+                        if wanted
+                            && g == self.active_group
+                            && self.groups[g].active == Some(i)
+                            && self.palette.is_none()
+                            && self.menu.is_none()
+                        {
+                            ui.focus_later(Some(view));
+                        }
+                        ui.request_paint(view);
+                        self.refresh_tabs(ui);
                         self.update_status(ui);
                     }
                     Err(e) => {
                         tracing::warn!(path = %path.display(), "cannot open: {e}");
-                        if let Some(s) = self.ids.status {
-                            let text = format!("Cannot open {}: {e}", path.display());
-                            ui.update::<Label, _>(s, |l| l.set_text(text));
-                        }
+                        self.close_doc(ui, g, i, true);
+                        self.set_message(ui, format!("Cannot open {}: {e}", path.display()));
                     }
                 }
             }
-            ShellMsg::Entries(e) => {
-                self.entries = e.clone();
-                if let Some(l) = self.ids.list {
-                    ui.update::<VirtualList, _>(l, |l| l.set_model(DirEntries(e)));
+            ShellMsg::Saved {
+                doc,
+                path,
+                revision,
+                result,
+            } => {
+                let found = self.find_doc(doc);
+                if let Some((g, i)) = found {
+                    self.groups[g].docs[i].saving = false;
+                }
+                match result {
+                    Ok(()) => {
+                        let mut saved = None;
+                        if let Some((g, i)) = found {
+                            let view = self.groups[g].docs[i].view;
+                            ui.update::<EditorView, _>(view, |v| {
+                                if v.editor().revision() == revision {
+                                    v.editor_mut().mark_saved();
+                                }
+                                saved = Some(v.editor().clone());
+                            });
+                        }
+                        // Other copies of the file: reload clean ones.
+                        let mut conflicts = 0;
+                        if let Some(saved) = saved {
+                            for grp in &self.groups {
+                                for d in &grp.docs {
+                                    if d.id == doc || d.path.as_deref() != Some(path.as_path()) {
+                                        continue;
+                                    }
+                                    let view = d.view;
+                                    ui.update::<EditorView, _>(view, |v| {
+                                        if v.editor().is_modified() {
+                                            conflicts += 1;
+                                        } else {
+                                            let mut e = saved.clone();
+                                            e.set_selections(v.editor().selections().clone());
+                                            e.mark_saved();
+                                            v.set_editor(e);
+                                        }
+                                    });
+                                    ui.request_paint(view);
+                                }
+                            }
+                        }
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.refresh_tabs(ui);
+                        let cfg = self.config.config_dir.clone();
+                        let is_config = cfg.as_ref().is_some_and(|d| {
+                            path == settings::user_settings_path(d)
+                                || path == settings::user_keybindings_path(d)
+                        }) || self
+                            .config
+                            .folder
+                            .as_ref()
+                            .is_some_and(|f| path == settings::workspace_settings_path(f));
+                        if is_config {
+                            self.reload_settings(ui);
+                        } else if conflicts > 0 {
+                            self.set_message(
+                                ui,
+                                format!("Saved {name}; another editor of it has unsaved changes"),
+                            );
+                        } else {
+                            self.set_message(ui, format!("Saved {name}"));
+                        }
+                        if self.close_after_save.remove(&doc)
+                            && let Some((g, i)) = self.find_doc(doc)
+                        {
+                            self.close_doc(ui, g, i, false);
+                        }
+                        if self.quit_after_save && self.dirty_count(ui) == 0 {
+                            ui.request_exit();
+                        }
+                    }
+                    Err(e) => {
+                        self.close_after_save.remove(&doc);
+                        self.quit_after_save = false;
+                        self.set_message(ui, format!("Cannot save {}: {e}", path.display()));
+                    }
                 }
             }
         }
     }
-}
 
-/// The icon of the theme the button switches *to*.
-fn theme_icon(t: &patina_ui::theme::Theme) -> Icon {
-    match t.kind {
-        patina_ui::theme::ThemeKind::Dark => Icon::Sun,
-        patina_ui::theme::ThemeKind::Light => Icon::Moon,
+    fn close_requested(&mut self, ui: &mut Ui) -> bool {
+        if self.discard_on_quit {
+            return true;
+        }
+        let n = self.dirty_count(ui);
+        if n == 0 {
+            return true;
+        }
+        let q = if n == 1 {
+            "1 file has unsaved changes. Save it before quitting?".to_owned()
+        } else {
+            format!("{n} files have unsaved changes. Save them before quitting?")
+        };
+        self.open_menu(
+            ui,
+            &q,
+            vec![
+                MenuItem::command("Save All", ""),
+                MenuItem::command("Don't Save", ""),
+                MenuItem::Separator,
+                MenuItem::command("Cancel", "Escape"),
+            ],
+            MenuKind::Quit,
+            None,
+        );
+        false
+    }
+
+    fn exiting(&mut self, ui: &mut Ui) {
+        self.save_state(ui);
     }
 }
 
-fn theme_label(t: &patina_ui::theme::Theme) -> &'static str {
-    match t.kind {
-        patina_ui::theme::ThemeKind::Dark => "Light theme",
-        patina_ui::theme::ThemeKind::Light => "Dark theme",
+impl crate::keybindings::Keybinding {
+    /// The chord in keybindings.json notation (`ctrl+k ctrl+s`).
+    pub fn chord_source(&self) -> String {
+        self.chord
+            .0
+            .iter()
+            .map(|p| {
+                let mut s = String::new();
+                if p.ctrl {
+                    s.push_str("ctrl+");
+                }
+                if p.shift {
+                    s.push_str("shift+");
+                }
+                if p.alt {
+                    s.push_str("alt+");
+                }
+                if p.meta {
+                    s.push_str("meta+");
+                }
+                s.push_str(&p.key);
+                s
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
+
+#[cfg(test)]
+#[path = "shell_tests.rs"]
+mod tests;

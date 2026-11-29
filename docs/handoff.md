@@ -1,6 +1,113 @@
 # Handoff: project state for the next session
 
-## Latest session summary (2026-11-28, M4: editor view)
+## Latest session summary (2026-11-29, M5: workbench shell)
+
+**M5 is implemented; the manual checks are not run.** All uncommitted
+(on top of `818aea0`). fmt, clippy `-D warnings`, `cargo test --workspace`
+(204 tests, `PROPTEST_CASES=4096`) and `cargo deny check` pass.
+
+### Done
+- **Workbench** (`crates/patina-workbench`, replaces the preview shell):
+  activity bar, side bar with a lazy explorer tree (folders read off the
+  UI thread, VS Code's default `files.exclude`), editor groups side by
+  side with tabs (Split Editor, Ctrl+1/2/3, focus/move between groups,
+  drag tabs within and between groups, dirty dots, middle-click close),
+  bottom panel (Problems/Output/Terminal placeholders), status bar
+  (Ln/Col, indentation, encoding, EOL, messages and chord hints), window
+  title. Save (background thread), Save All, Save As (path typed in the
+  palette), New Untitled, Revert, unsaved-changes prompts on close and
+  quit. Layout and open files restored per workspace.
+- **Commands:** registry with VS Code IDs; command palette (Ctrl+Shift+P,
+  F1) with our own fuzzy matcher (D2), recently used, keybinding hints and
+  highlighted matches; also a theme picker (Ctrl+K Ctrl+T), the VS Code
+  import and Save As.
+- **Keybindings:** VS Code notation and chords, a full `when`-clause
+  parser/evaluator, context keys, VS Code's resolution order, user
+  `keybindings.json` with `-command` removal, the Linux default keymap.
+  Physical keys are matched (`ctrl+shift+/` works on any layout).
+- **Settings:** `settings.json` (user) and `.vscode/settings.json`
+  (workspace), JSONC via `jsonc-parser` (MIT), a schema for the settings
+  Patina applies (theme, font size/line height, tab size, insert spaces,
+  word wrap, selection clipboard, status/activity bar, EOL, palette
+  history); reload when saved in Patina; `Preferences: Import VS Code
+  Settings and Keybindings` (VSCodium, Code - OSS, Code). `PATINA_THEME`
+  is gone.
+- **Toolkit** (`patina-ui`): `Split` (grid tracks + sashes), `TabBar`,
+  `Popup` + `Menu`, tooltips, `Tree`, wrapping labels, Tab scrolls the
+  focused widget into view, horizontal `ScrollView`, scrollbar dragging
+  (also in the editor). Plumbing: `App::key` / `close_requested` /
+  `exiting`, `Ui::post` + `Event::Command`, `Ui::focus_later`, widget
+  timers, `Ui::set_hidden`, floating stacking levels, `wants_restyle`,
+  `ActionKind::Focused`, `KeyEvent::physical`, window title / exit
+  requests. Clipping widgets now clip their own painting too (the editor
+  drew rows over the panel).
+- Docs: `docs/perf.md` "M5", roadmap M5, manual-test rows for the
+  workbench, design notes, CLAUDE.md (key routing, file locations),
+  README, `--help`.
+
+### Measurements (machine A, GL, `docs/perf.md` "M5")
+- Startup 89–95 ms p50 (M4: 80 ms): met. The extra ~10 ms is the first
+  frame's glyph/icon work for a fuller window (paint itself 0.1 ms).
+- Keystroke → GPU done p99 2.7–3.0 ms, now through the keybinding engine:
+  met for our share. 100 MB page-jump scroll p99 7.5–7.8 ms.
+- Idle: 0 CPU ticks in 10 s, RSS 131 MiB (19 MB under budget).
+
+### Assumptions made (proposed defaults taken)
+- D2: our own fuzzy matcher (no `nucleo`, no new crate).
+- Workspace settings live in `.vscode/settings.json` (VS Code's place), so
+  repositories that carry one work unchanged.
+- Split Editor **copies** the document into the new group; there is no
+  shared model yet. Saving one copy reloads clean copies and warns about
+  modified ones. Opening a file that is open in another group opens a
+  second copy in the active group.
+- VS Code import: copy if Patina's file is missing or empty; otherwise
+  merge (Patina's values win), keep the old file as `*.json.bak`, and
+  write plain JSON (comments of Patina's file only survive in the
+  backup). `telemetry.*` keys are dropped.
+- The theme picker writes `workbench.colorTheme` into `settings.json` with
+  a small text edit (comments kept). Imported VS Code theme names choose
+  dark or light Verdigris by name until theme import (M7).
+- Explorer: single click opens files (no preview tabs); folders expand on
+  click.
+- `--bench-*` runs use the default layout, never the saved one.
+- Split Editor Down splits to the right (vertical groups come later).
+
+### Questions for you
+1. Shared documents across groups: worth doing before M6 (split
+   `Editor` into a shared document and per-view selections), or keep the
+   copy semantics until Phase 2?
+2. Workspace settings: is reading (and writing) `.vscode/settings.json`
+   fine, or do you want a `.patina/` directory with `.vscode/` as a
+   fallback?
+3. Startup went from 80 to ~90 ms p50 with the full window. Fine for now,
+   or should M10 pre-rasterise icons on the font thread?
+4. Still open from M4: the IME/clipboard manual rows, and profiling the
+   keystroke path (now 2.7–3.0 ms p99).
+
+### Suggested commit split
+1. `patina-ui: split panes, tabs, popups, menus, tooltips, tree`:
+   `crates/patina-ui/`, `assets/icons/lucide/`, `THIRD_PARTY_NOTICES`,
+   `Cargo.toml` (taffy `grid`), `Cargo.lock`.
+2. `patina-editor: commands by ID, scrollbar dragging, indent setting`:
+   `crates/patina-editor/`.
+3. `patina-workbench: keybindings, when clauses, commands, settings, import`
+   (logic modules): `crates/patina-workbench/src/{keys,when,keybindings,
+   commands,fuzzy,settings,import,state,explorer}.rs`,
+   `crates/patina-workbench/Cargo.toml`, `Cargo.toml` (`jsonc-parser`,
+   `regex`), `Cargo.lock`.
+4. `Workbench shell: layout, groups, palette, settings (M5)`:
+   `crates/patina-workbench/src/{shell,shell_tests,activity,lib}.rs`,
+   `crates/patina-app/`, `CLAUDE.md`, `README.md`, `docs/`.
+
+(Cargo.lock and Cargo.toml changes span 1 and 3; committing them with 1
+and 3 together, or all in 4, is simplest.)
+
+Next: the manual rows in `docs/manual-tests.md` (M4 and M5), then M6
+(workspace: `.gitignore`, file watching, Ctrl+P, find/replace, search).
+
+---
+
+## Previous session summary (2026-11-28, M4: editor view)
 
 **M4 is implemented; the manual checks are not run.** All uncommitted.
 fmt, clippy `-D warnings`, `cargo test --workspace` and `cargo deny check`
@@ -80,9 +187,8 @@ pass (see the end of this section for the last run).
    `docs/perf.md`, `docs/roadmap.md`, `docs/manual-tests.md`,
    `docs/handoff.md`.
 
-Next after the manual checks: M5 (workbench shell). The older sections
-below describe M1–M3 and are still accurate, except where this summary
-says otherwise.
+The older sections below describe M1–M3 and are still accurate, except
+where the summaries above say otherwise.
 
 ---
 
@@ -90,12 +196,12 @@ Updated 2026-11-28, after milestone M3. Read this first, then `CLAUDE.md`
 (the rules), then `docs/roadmap.md` (the detailed task list). Update this
 file when it goes stale.
 
-## Where we are: M1–M3 are done, the work left in Phase 1 is M4–M10
+## Where we are: M1–M5 are done (M4/M5 manual checks pending), the work left in Phase 1 is M6–M10
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0: spikes | UI spike, extension host spike, ADRs 0001/0002 | ✅ Done |
-| 1: usable editor | A native editor good enough to develop Patina in for a day | **M1, M2, M3 done. Next: M4. Remaining: M4–M10** |
+| 1: usable editor | A native editor good enough to develop Patina in for a day | **M1–M5 done. Next: M6. Remaining: M6–M10** |
 | 2: extension compatibility | `vscode.*` API, Open VSX installs, top-30 extensions, webviews, TextMate grammars | Not started |
 | 3: breadth | DAP UI, git UI, tasks, remote dev, settings UI | Not started |
 
@@ -143,12 +249,11 @@ them there, when first needed.
   - AccessKit nodes for every widget (`a11y.rs` + `Widget::accessibility`).
 - **Themes** (`crates/patina-theme`): tokens and the Verdigris dark/light
   themes; WCAG AA contrast is a unit test.
-- **Workbench** (`crates/patina-workbench`): only a *preview shell*
-  (file list, text input, buttons, scroll view, theme toggle in the status
-  bar). M5 replaces it. `PATINA_THEME=light|dark` is a stop-gap until
-  settings exist.
+- **Workbench** (`crates/patina-workbench`): since M5 the real workbench
+  (see the M5 summary at the top); the preview shell and `PATINA_THEME`
+  are gone.
 
-## Next: M4, editor view (`crates/patina-editor`)
+## Done in M4: editor view (`crates/patina-editor`) — kept for reference
 
 The roadmap has the full list. In short: an editor widget on `patina-ui`
 that renders `patina-text` (multiple carets and selections, current line,
@@ -171,7 +276,7 @@ update the README).
 | # | Decision | Needed by | Status |
 |---|---|---|---|
 | D1 | Icon set | M3 | **Decided:** Lucide, subset bundled; codicon names may map to our glyphs |
-| D2 | Fuzzy matcher: `nucleo` is MPL-2.0, which `deny.toml` doesn't allow | M5/M6 | Proposed: `frizbee` (MIT) or our own |
+| D2 | Fuzzy matcher: `nucleo` is MPL-2.0, which `deny.toml` doesn't allow | M5/M6 | **Assumed in M5:** our own (`patina-workbench::fuzzy`) |
 | D3 | Bundle a coding font, or system monospace only | M4 | Assumed in M4: system monospace only; one OFL fallback only when needed |
 | D4 | Never auto-download language servers | M8 | Proposed: yes (network rule) |
 | D5 | Default GPU backend on Linux | M3 | **Decided:** GL first, Vulkan fallback; revisit in M10 |

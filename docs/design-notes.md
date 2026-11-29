@@ -55,6 +55,18 @@ Other tokens:
   are kept compatible because extensions and keybinding files reference
   them. This is functional compatibility, not branding.
 
+- M5 workbench: activity bar 48 px wide with 24-px Lucide icons and a
+  2-px copper marker on the active item; tabs with a 2-px copper top line
+  on the active tab of the focused group; sashes are 4-px gaps with a
+  1-px border line that turns copper on hover. Colours come from the
+  existing Verdigris tokens; no new tokens were needed.
+- Command palette: 620 px wide, top-centred, matched characters in the
+  accent colour with an underline (the renderer has no bold run yet).
+- Activity bar order (Explorer, Search, Source Control, Extensions, then
+  Manage at the bottom) follows VS Code's functional convention so users
+  find things; the icons are Lucide's `files`, `search`, `git-branch`,
+  `blocks` and `settings`, not codicons.
+
 ## Icons
 
 - **Lucide** (ISC; some icons derived from Feather, MIT), decision D1.

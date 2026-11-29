@@ -58,6 +58,26 @@ that fails too, to an in-memory clipboard (logged once as a warning).
 | Gutter click selects a line, drag selects lines | not run |
 | Wheel (smooth), touchpad (direct, momentum), Shift+wheel horizontal | not run |
 
+## Workbench (M5)
+
+Headless tests cover the logic (`crates/patina-workbench/src/shell_tests.rs`:
+palette, chords, open/edit/save, splits, explorer, settings, layout
+restore, quit prompt). These rows need a real window and pointer.
+
+| Case | Result |
+|---|---|
+| Drag a sash: side bar width, panel height, between editor groups; double-click a sash between groups evens them | not run |
+| Drag a tab within its bar (insertion marker), and onto another group | not run |
+| Middle-click a tab closes it; the close button and the dirty dot swap on hover | not run |
+| Activity bar: click switches views; clicking the active one hides the side bar | not run |
+| Tooltips appear after ~0.6 s on activity bar items and icon buttons, and vanish on any input | not run |
+| Command palette: Ctrl+Shift+P/F1, typing filters with highlighted matches, Up/Down/PageUp/PageDown/Enter/Escape, click outside closes | not run |
+| Gear menu (activity bar): keyboard (Up/Down/Enter/Escape) and pointer | not run |
+| Closing the window with unsaved changes asks (Save All / Don't Save / Cancel) | not run |
+| Scrollbar thumbs drag (editor vertical and horizontal, explorer, lists); a click on the track jumps | not run |
+| Settings: change `workbench.colorTheme`, `editor.tabSize`, `editor.fontSize` in settings.json and save; they apply at once | not run |
+| Layout restore: restart in the same folder restores groups, open files, side bar and panel | not run |
+
 ## Screen reader (M10)
 
 Orca on GNOME and KDE: the editor reads as a multi-line text field; arrow

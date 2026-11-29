@@ -180,28 +180,52 @@ startup) come first.
   (Ctrl+M); Ctrl+D / find (M6); save (M5/M6 commands); caret blinking
   (off; open question); profiling the keystroke path (M10)
 
-#### M5: Workbench shell (`patina-workbench`)
-- [ ] Layout: activity bar, side bar, editor groups (split, drag tabs),
-      bottom panel, status bar; restore layout per workspace
-- [ ] Command registry with VS Code-compatible command IDs; command
-      palette (fuzzy, recently used, keybinding hints)
-- [ ] Keybinding engine with `when`-clause expressions and context keys;
-      default keymap matching VS Code defaults on Linux
-- [ ] Settings: JSONC user/workspace `settings.json` (`jsonc-parser`, MIT),
-      a schema registry for core settings, import of VS Code
-      `settings.json` and `keybindings.json`
-- [ ] Toolkit widgets moved from M3 (`patina-ui`): tabs, split panes,
-      popup/menu, tooltip, virtualised tree (also used by M6), text
-      wrapping in labels, scroll focused widgets into view on Tab,
-      horizontal scrolling in `ScrollView` (the editor has its own),
-      scrollbar dragging (also for the editor). Replace the M3 preview
-      shell and the `PATINA_THEME` override with real settings
+#### M5: Workbench shell (`patina-workbench`) ✅ (manual checks pending)
+- [x] Layout: activity bar, side bar (explorer tree; search, source
+      control and extensions are placeholders), editor groups side by side
+      (Split Editor, focus/move between groups, drag tabs within and
+      between groups), bottom panel (Problems / Output / Terminal
+      placeholders), status bar (Ln/Col, indentation, encoding, EOL,
+      messages); the layout and open files are restored per workspace
+      (`$state/workspaces/<hash>.json`)
+- [x] Command registry with VS Code command IDs (workbench and editor
+      commands); command palette (own fuzzy matcher, decision D2: no MPL;
+      recently used first; keybinding hints; match highlights), also used
+      for the theme picker, the VS Code import and Save As
+- [x] Keybinding engine: VS Code notation and chords, `when` clauses
+      (`!`, `&&`, `||`, comparisons, `=~`, `in`/`not in`), context keys
+      (focus, selections, groups, `resource*`, `config.*`), VS Code's
+      resolution order and `-command` removal, the default Linux keymap.
+      Editor keys now go through it (`EditorView::builtin_keymap = false`)
+- [x] Settings: JSONC user (`$config/settings.json`) and workspace
+      (`.vscode/settings.json`) files via `jsonc-parser` (MIT), a schema
+      registry for the core settings Patina applies, reload on save, import
+      of VS Code / VSCodium / Code - OSS `settings.json` and
+      `keybindings.json` (copy, or merge with a `.bak`)
+- [x] Toolkit widgets moved from M3: tabs, split panes (grid tracks with
+      sashes), popup/menu, tooltips (toolkit-level, one-shot wakeup),
+      virtualised tree, label wrapping, Tab scrolls the focused widget into
+      view, horizontal scrolling in `ScrollView`, scrollbar dragging
+      (lists, tree, scroll view, editor). The preview shell and
+      `PATINA_THEME` are gone (`workbench.colorTheme` instead)
+- Toolkit additions on the way: `App::key` (keybindings before widgets),
+  `App::close_requested`, `Ui::post`/`focus_later` (commands and focus
+  with the real text measurer), timers, hidden nodes, floating layers,
+  `ActionKind::Focused`, physical key codes (`KeyEvent::physical`)
+- Left for later: one document model shared by editors in several groups
+  (Split Editor copies the document; saving reloads clean copies and warns
+  about modified ones); vertical (down) splits; drop zones that split a
+  group; tab context menus; preview tabs; theme preview while choosing;
+  keyboard resizing of sashes; a settings UI (Phase 3); `.gitignore` and
+  live updates in the explorer (M6); detecting indentation from the file
+  (`editor.detectIndentation`)
 
 #### M6: Workspace (`patina-workspace`)
 - [ ] Open folder, file tree (virtualised) honouring `.gitignore`
       (`ignore`), live updates (`notify`, CC0), file operations
-- [ ] Fuzzy file open (Ctrl+P). Matcher choice is an open decision
-      (`nucleo` is MPL-2.0)
+- [ ] Fuzzy file open (Ctrl+P). M5's own matcher (D2) is O(query ×
+      path) per candidate: add a prefilter or a faster matcher for 100k
+      paths
 - [ ] In-buffer find/replace: regex, case/word toggles, select all matches
       into carets
 - [ ] Workspace search (`ignore` + `grep-searcher`/`grep-regex` or `regex`
@@ -262,7 +286,7 @@ startup) come first.
 | # | Decision | Needed by | Proposed default |
 |---|---|---|---|
 | D1 | Icon set, and mapping extension codicon *names* to our glyphs | M3 | **Decided:** Lucide (ISC), subset bundled; name mapping allowed |
-| D2 | Fuzzy matcher license: `nucleo` is MPL-2.0 (file-level copyleft), not in `deny.toml`'s allow-list | M5/M6 | Keep MPL out: use `frizbee` (MIT) or write our own |
+| D2 | Fuzzy matcher license: `nucleo` is MPL-2.0 (file-level copyleft), not in `deny.toml`'s allow-list | M5/M6 | **Assumed in M5:** our own (`patina-workbench::fuzzy`); revisit for M6's file picker if it is too slow on large trees |
 | D3 | Bundled coding font, or system monospace only | M3 | Bundle one OFL font (e.g. JetBrains Mono) as a fallback; the system font stays the default |
 | D4 | Language servers are never downloaded automatically, only found on `PATH` or configured | M8 | Yes (follows the network rule) |
 | D5 | Default GPU backend on Linux: Vulkan (198 ms to first frame here) or GL (81 ms) | M3/M10 | **Decided:** GL first, Vulkan as the fallback. Revisit in M10 if GL frame times or driver bugs disappoint |

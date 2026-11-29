@@ -22,6 +22,13 @@ for every number.
 | Open + scroll 100 MB file | no freeze | Load 173 ms off the UI thread; window shown first. Worst-case page-jump scroll p99 7.8 ms/frame | Met for the spike |
 | Lazy extension host | starts only on activation | Verified: no process until the first command; 28–30 ms to ready | Met |
 
+M5 update: the full workbench (activity bar, explorer, editor groups,
+panel, status bar, keybinding engine) costs ~10 ms of startup: 89–95 ms
+p50 (M4: 80 ms), still **met**. Keystroke → GPU done p99 2.7–3.0 ms
+(**met** for our share; keys now go through the keybinding engine),
+100 MB scroll p99 7.5–7.8 ms, idle RSS 131 MiB (**met**, 19 MB headroom)
+and 0 CPU ticks in 10 s. See "M5: the workbench shell".
+
 M4 update: keystroke → GPU done through the real editor widget and
 toolkit is 3.0–3.7 ms p99 (met for our share), 100 MB worst-case scroll
 p99 7.3–8.4 ms, startup still 80 ms p50. See "M4: the editor view".
@@ -31,6 +38,63 @@ Linux default (decision D5)**, cold start to first presented frame 81 ms
 p50 (**met**; Vulkan, now only a fallback, 198 ms); idle RSS 127–129 MiB
 (met), idle CPU 0 ticks in 10 s. Details in "M3: the `patina` binary opens
 a window".
+
+## M5: the workbench shell (2026-11-29)
+
+Machine A, uncommitted working tree on `818aea0`, release build, GL,
+Fifo. `PATINA_HOME` points at a scratch directory, so settings are the
+defaults; benches use the default layout (`--bench-*` ignores the saved
+one). Test files are generated Rust-like lines of ~50 bytes (denser than
+M4's ~38): 10k lines = 500 KB; 100 MB = 2.35M lines.
+
+### Startup
+
+| Command (`scripts/bench-startup.sh -n 20`) | First run | Warm p50 / p90 / max |
+|---|---|---|
+| empty window (an untitled editor) | 90.4 ms | 94.7 / 164.6 / 169.3 ms |
+| same, second series | 92.9 ms | **91.8 / 97.2 / 99.0 ms** |
+| `-- target/release/patina --startup-report $PWD` (this repository, explorer) | 87.2 ms | **89.2 / 94.5 / 94.6 ms** |
+
+**Budget (< 150 ms): met.** The first series had two outliers at
+~165 ms (p90); the second had none. Breakdown from
+`PATINA_LOG=patina_ui=debug ... --startup-report` (three runs): GPU ready
+at 75–85 ms (as before, driver-bound), then the first frame's CPU part is
+8.5–8.7 ms, of which painting the tree is 0.1 ms. The rest is glyph and
+icon rasterisation and upload for a fuller window (explorer rows,
+activity icons, tab, status items). Not profiled further; M10 can look at
+pre-rasterising icons on the font thread.
+
+### Keystroke → GPU done (type `x`, then Backspace, alternating)
+
+Keys now pass the keybinding engine first: `x` misses it (a set lookup
+on the first key press), Backspace resolves to `deleteLeft` with its
+`when` clause and is posted to the editor as a command.
+
+| File | Input → GPU done p50 / p99 / max |
+|---|---|
+| 10k lines, run 1 | 1.39 / 2.70 / 11.6 ms |
+| 10k lines, run 2 | 1.51 / 2.86 / 11.2 ms |
+| 100 MB | 1.36 / 3.01 / 8.5 ms |
+
+**Budget (< 8 ms p99): met for our share** (compositor and scan-out not
+included). Same range as M4 (p99 3.0–3.7 ms).
+
+### Scrolling a 100 MB file (jump 1.37 viewports per frame)
+
+| Run | Frame → GPU done p50 / p99 / max | Lines shaped ahead |
+|---|---|---|
+| 1 | 3.20 / 7.55 / 10.3 ms | 15,710 |
+| 2 | 3.45 / 7.80 / 10.2 ms | 15,268 |
+
+Same as M4. RSS at the end: 250 MiB.
+
+### Idle
+
+`patina <this repository>`, measured from 3 s to 13 s after start with no
+input: **0 CPU ticks**, RSS 131 MiB, PSS 85 MiB, anonymous 29 MiB
+(M3: 127–129 / ~107 / ~29). **Budget (< 150 MB): met**, 19 MB headroom
+at RSS level. Tooltips use a one-shot wakeup 0.6 s after the pointer
+moves, so a resting pointer costs nothing either.
 
 ## M4: the editor view in the real toolkit (2026-11-28)
 

@@ -150,7 +150,8 @@ Useful options and environment variables:
 | `PATINA_HOME=<dir>` | Keep config, data, cache and logs under one directory |
 | `PATINA_LOG=<filter>` | Log filter, e.g. `info` or `patina_ui=debug` |
 | `WGPU_BACKEND=gl\|vulkan` | Force a GPU backend (the Linux default is GL, with Vulkan as the fallback) |
-| `PATINA_THEME=light\|dark` | Theme, until the settings arrive in M5 |
+| `~/.config/patina/settings.json` | User settings, VS Code keys (`workbench.colorTheme`, `editor.tabSize`, …); workspace settings in `.vscode/settings.json` |
+| `~/.config/patina/keybindings.json` | Keybindings in VS Code's format (rules override the defaults; `-command` removes one) |
 
 ## Repository layout
 

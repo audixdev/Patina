@@ -24,13 +24,15 @@ Development:
                             print keystroke-to-GPU timings and exit
       --bench-scroll <N>    Jump 1.37 pages per frame N times, print frame
                             timings and exit
-      --wrap                Turn on soft wrap in the editor
+      --wrap                Turn on soft wrap (overrides editor.wordWrap)
 
 Environment:
   PATINA_HOME   Keep config, data, cache and logs under this one directory
   PATINA_LOG    Default log filter
   WGPU_BACKEND  Force a GPU backend (`vulkan` or `gl`)
-  PATINA_THEME  `light` or `dark` (default) until settings arrive
+
+Settings: <config>/settings.json and keybindings.json (VS Code format);
+the theme is `workbench.colorTheme` (\"Verdigris Dark\" or \"Verdigris Light\").
 ";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
