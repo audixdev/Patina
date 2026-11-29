@@ -2123,13 +2123,9 @@ impl Shell {
             }
             return true;
         }
-        if Some(src) == self.lsp.ids.output_list
+        Some(src) == self.lsp.ids.output_list
             || Some(src) == self.lsp.ids.hover_popup
             || Some(src) == self.lsp.ids.suggest_popup
-        {
-            return true;
-        }
-        false
     }
 
     /// An editor emitted `PointerRested` / `HoverEnded`.
