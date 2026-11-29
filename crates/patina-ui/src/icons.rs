@@ -32,11 +32,14 @@ macro_rules! icons {
 }
 
 icons! {
+    Blocks => "blocks",
     Check => "check",
     ChevronDown => "chevron-down",
     ChevronRight => "chevron-right",
     File => "file",
+    Files => "files",
     Folder => "folder",
+    GitBranch => "git-branch",
     Moon => "moon",
     Search => "search",
     Settings => "settings",

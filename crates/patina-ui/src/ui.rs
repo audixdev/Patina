@@ -24,6 +24,8 @@ struct Node {
     rect: Rect,
     /// The clip that applies to this node (from its ancestors).
     clip: Rect,
+    /// Laid out with `display: none` (see [`Ui::set_hidden`]).
+    hidden: bool,
 }
 
 struct Slot {
@@ -34,6 +36,8 @@ struct Slot {
 /// Double-click detection.
 const MULTI_CLICK_TIME: Duration = Duration::from_millis(500);
 const MULTI_CLICK_DIST: f32 = 4.0;
+/// How long the pointer rests before a tooltip shows.
+const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 
 pub struct Ui {
     slots: Vec<Slot>,
@@ -61,6 +65,16 @@ pub struct Ui {
     ime_area: Option<Rect>,
     cursor: CursorIcon,
     clipboard: Box<dyn Clipboard>,
+    /// Events posted by the application, delivered by [`Ui::flush_posted`].
+    posted: Vec<(WidgetId, Event)>,
+    timers: Vec<(WidgetId, Instant)>,
+    exit_requested: bool,
+    title: Option<String>,
+    /// Focus requested by the application, applied by `flush_posted`.
+    focus_request: Option<Option<WidgetId>>,
+    tooltip_due: Option<Instant>,
+    /// The visible tooltip: its text and the pointer position it is for.
+    tooltip: Option<(String, Point)>,
 }
 
 impl Ui {
@@ -90,6 +104,13 @@ impl Ui {
             ime_area: None,
             cursor: CursorIcon::Default,
             clipboard: Box::new(MemoryClipboard::default()),
+            posted: Vec::new(),
+            timers: Vec::new(),
+            exit_requested: false,
+            title: None,
+            focus_request: None,
+            tooltip_due: None,
+            tooltip: None,
         }
     }
 
@@ -130,6 +151,7 @@ impl Ui {
             children: Vec::new(),
             rect: Rect::ZERO,
             clip: Rect::ZERO,
+            hidden: false,
         });
         self.mark_layout();
         id
@@ -195,7 +217,10 @@ impl Ui {
         self.mark_layout();
     }
 
-    fn detach(&mut self, child: WidgetId) {
+    /// Detaches `child` (and its subtree) from its parent without
+    /// removing it; re-attach it with [`Ui::add_child`] or
+    /// [`Ui::insert_child`].
+    pub fn detach(&mut self, child: WidgetId) {
         let Some(parent) = self.node(child).and_then(|n| n.parent) else {
             return;
         };
@@ -230,6 +255,7 @@ impl Ui {
                 self.captured = None;
             }
             self.anim.retain(|&a| a != w);
+            self.timers.retain(|&(t, _)| t != w);
             if self.root == Some(w) {
                 self.root = None;
             }
@@ -284,10 +310,46 @@ impl Ui {
         self.geometry_dirty = true;
     }
 
+    /// Hides `id` and its subtree (`display: none`: no space, no paint, no
+    /// hits, skipped by Tab) or shows it again.
+    pub fn set_hidden(&mut self, id: WidgetId, hidden: bool) {
+        let Some(n) = self.node_mut(id) else { return };
+        if n.hidden == hidden {
+            return;
+        }
+        n.hidden = hidden;
+        self.restyle(id);
+        if hidden {
+            // Focus and capture must not stay in a hidden subtree.
+            if let Some(f) = self.focused
+                && self.ancestors(f).any(|a| a == id)
+            {
+                self.focused = None;
+            }
+            if let Some(c) = self.captured
+                && self.ancestors(c).any(|a| a == id)
+            {
+                self.captured = None;
+            }
+        }
+    }
+
+    pub fn is_hidden(&self, id: WidgetId) -> bool {
+        self.node(id).is_some_and(|n| n.hidden)
+    }
+
+    /// The last known pointer position (window coordinates).
+    pub fn pointer(&self) -> Option<Point> {
+        self.pointer
+    }
+
     fn restyle(&mut self, id: WidgetId) {
         let is_root = self.root == Some(id);
         let Some(n) = self.node(id) else { return };
         let mut style = n.widget.style(&self.theme);
+        if n.hidden {
+            style.display = taffy::Display::None;
+        }
         if is_root {
             // The root always fills the window.
             style.size = taffy::Size {
@@ -374,15 +436,95 @@ impl Ui {
     /// When the event loop should wake up next without input (animations).
     /// `None` means sleep until the next event: idle costs no CPU.
     pub fn next_wakeup(&self) -> Option<Instant> {
-        if self.anim.is_empty() {
-            None
-        } else {
-            Some(
-                self.last_anim
-                    .map(|t| t + self.frame_interval)
-                    .unwrap_or_else(Instant::now),
-            )
+        let anim = (!self.anim.is_empty()).then(|| {
+            self.last_anim
+                .map(|t| t + self.frame_interval)
+                .unwrap_or_else(Instant::now)
+        });
+        let timer = self
+            .timers
+            .iter()
+            .map(|&(_, t)| t)
+            .chain(self.tooltip_due)
+            .min();
+        match (anim, timer) {
+            (Some(a), Some(t)) => Some(a.min(t)),
+            (a, t) => a.or(t),
         }
+    }
+
+    // ----- application requests ------------------------------------------------
+
+    /// Queues `ev` for widget `id` (bubbling to its ancestors). Delivered
+    /// by [`Ui::flush_posted`], which the event loop calls after every
+    /// application callback, so the application can send commands without
+    /// a text measurer at hand.
+    pub fn post(&mut self, id: WidgetId, ev: Event) {
+        self.posted.push((id, ev));
+        self.paint_dirty = true;
+    }
+
+    pub fn has_posted(&self) -> bool {
+        !self.posted.is_empty() || self.focus_request.is_some()
+    }
+
+    /// Moves focus at the next [`Ui::flush_posted`], where widgets get a
+    /// real text measurer for their `FocusGained` handling. Later calls
+    /// replace earlier ones.
+    pub fn focus_later(&mut self, id: Option<WidgetId>) {
+        self.focus_request = Some(id);
+        self.paint_dirty = true;
+    }
+
+    /// The focus the next flush will apply, else the current focus.
+    pub fn focus_target(&self) -> Option<WidgetId> {
+        self.focus_request.unwrap_or(self.focused)
+    }
+
+    /// Delivers posted events (and a requested focus change) in order.
+    pub fn flush_posted(&mut self, text: &mut dyn TextMeasure) {
+        if let Some(f) = self.focus_request.take() {
+            self.layout(text);
+            self.set_focus_inner(f, text);
+        }
+        while !self.posted.is_empty() {
+            let batch = std::mem::take(&mut self.posted);
+            self.layout(text);
+            for (id, ev) in batch {
+                self.send_event(id, &ev, text);
+            }
+        }
+    }
+
+    /// Delivers `ev` to `id` and then its ancestors until one handles it.
+    /// Returns the widget that handled it.
+    pub fn send_event(
+        &mut self,
+        id: WidgetId,
+        ev: &Event,
+        text: &mut dyn TextMeasure,
+    ) -> Option<WidgetId> {
+        self.layout(text);
+        self.bubble(id, ev, text)
+    }
+
+    /// Asks the event loop to close the window and exit.
+    pub fn request_exit(&mut self) {
+        self.exit_requested = true;
+    }
+
+    pub fn exit_requested(&self) -> bool {
+        self.exit_requested
+    }
+
+    /// Sets the window title (applied by the event loop).
+    pub fn set_window_title(&mut self, title: impl Into<String>) {
+        self.title = Some(title.into());
+    }
+
+    /// The title set since the last call, if any.
+    pub fn take_window_title(&mut self) -> Option<String> {
+        self.title.take()
     }
 
     /// The union of regions that changed since the last paint.
@@ -436,6 +578,17 @@ impl Ui {
     pub fn layout(&mut self, text: &mut dyn TextMeasure) {
         if self.layout_dirty {
             self.compute_layout(text);
+            // One more pass for widgets whose style depends on the result.
+            let again: Vec<WidgetId> = self
+                .ids()
+                .filter(|&id| self.node(id).is_some_and(|n| n.widget.wants_restyle()))
+                .collect();
+            if !again.is_empty() {
+                for id in again {
+                    self.restyle(id);
+                }
+                self.compute_layout(text);
+            }
             self.layout_dirty = false;
             self.geometry_dirty = true;
         }
@@ -534,6 +687,12 @@ impl Ui {
             l.size.height,
         );
         n.rect = rect;
+        // Floating widgets escape their ancestors' clips.
+        let clip = if n.widget.floats() {
+            Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h)
+        } else {
+            clip
+        };
         n.clip = clip;
         let child_clip = if n.widget.clips_children() {
             clip.intersect(&rect)
@@ -643,6 +802,10 @@ impl Ui {
             }
             self.anim.push(id);
         }
+        if let Some(after) = req.timer {
+            self.timers.retain(|&(t, _)| t != id);
+            self.timers.push((id, Instant::now() + after));
+        }
         if req.release_pointer && self.captured == Some(id) {
             self.captured = None;
         }
@@ -676,6 +839,10 @@ impl Ui {
         if let Some(new) = id {
             self.request_paint(new);
             self.send(new, &Event::FocusGained, text);
+            self.actions.push(Action {
+                source: new,
+                kind: crate::widget::ActionKind::Focused,
+            });
         }
         self.a11y_dirty = true;
     }
@@ -711,7 +878,28 @@ impl Ui {
         };
         self.focus_visible = true;
         self.set_focus_inner(Some(order[next]), text);
+        self.reveal(order[next]);
         self.paint_dirty = true;
+    }
+
+    /// Scrolls the ancestors of `id` so that it is visible.
+    pub fn reveal(&mut self, id: WidgetId) {
+        let Some(mut target) = self.rect(id) else {
+            return;
+        };
+        let ancestors: Vec<WidgetId> = self.ancestors(id).skip(1).collect();
+        for a in ancestors {
+            let Some(own) = self.rect(a) else { continue };
+            let changed = self
+                .node_mut(a)
+                .is_some_and(|n| n.widget.scroll_into_view(target, own));
+            if changed {
+                // Recompute geometry so outer containers see the new rect.
+                self.update_geometry();
+                self.request_paint(a);
+                target = self.rect(id).unwrap_or(target);
+            }
+        }
     }
 
     fn update_hover(&mut self, text: &mut dyn TextMeasure) {
@@ -746,6 +934,14 @@ impl Ui {
             Event::PointerMove { pos, .. } => {
                 self.pointer = Some(pos);
                 self.update_hover(text);
+                let same = self
+                    .tooltip
+                    .as_ref()
+                    .is_some_and(|(t, _)| self.tooltip_at(pos).as_ref() == Some(t));
+                if !same {
+                    self.hide_tooltip();
+                    self.tooltip_due = Some(Instant::now() + TOOLTIP_DELAY);
+                }
                 if let Some(c) = self.captured {
                     self.send(c, &ev, text);
                 } else if let Some(t) = self.hovered() {
@@ -772,6 +968,7 @@ impl Ui {
                     _ => 1,
                 };
                 self.last_click = Some((now, pos, button, clicks));
+                self.hide_tooltip();
                 let ev = Event::PointerDown {
                     pos,
                     button,
@@ -811,6 +1008,7 @@ impl Ui {
             }
             Event::Wheel { pos, .. } => {
                 self.pointer = Some(pos);
+                self.hide_tooltip();
                 if let Some(t) = self.hit_test(pos) {
                     self.bubble(t, &ev, text);
                 }
@@ -818,6 +1016,7 @@ impl Ui {
                 self.update_hover(text);
             }
             Event::Key(ref k) => {
+                self.hide_tooltip();
                 let handled = match self.focused {
                     Some(f) => self.bubble(f, &ev, text).is_some(),
                     None => false,
@@ -845,11 +1044,54 @@ impl Ui {
     /// The pointer left the window.
     pub fn pointer_left(&mut self, text: &mut dyn TextMeasure) {
         self.pointer = None;
+        self.hide_tooltip();
         self.update_hover(text);
     }
 
     /// Advances animations; call when [`Ui::next_wakeup`] is reached.
+    /// The tooltip on screen, if any.
+    pub fn tooltip(&self) -> Option<&str> {
+        self.tooltip.as_ref().map(|(t, _)| t.as_str())
+    }
+
+    fn hide_tooltip(&mut self) {
+        self.tooltip_due = None;
+        if self.tooltip.take().is_some() {
+            self.paint_dirty = true;
+        }
+    }
+
+    fn tooltip_at(&self, pos: Point) -> Option<String> {
+        self.hover_path.iter().rev().find_map(|&id| {
+            let n = self.node(id)?;
+            n.widget.tooltip(pos, n.rect)
+        })
+    }
+
     pub fn tick(&mut self, now: Instant, text: &mut dyn TextMeasure) {
+        if self.tooltip_due.is_some_and(|t| t <= now) {
+            self.tooltip_due = None;
+            if let Some(p) = self.pointer
+                && self.captured.is_none()
+                && let Some(t) = self.tooltip_at(p)
+            {
+                self.tooltip = Some((t, p));
+                self.paint_dirty = true;
+            }
+        }
+        let due: Vec<WidgetId> = self
+            .timers
+            .iter()
+            .filter(|&&(_, t)| t <= now)
+            .map(|&(id, _)| id)
+            .collect();
+        if !due.is_empty() {
+            self.timers.retain(|&(_, t)| t > now);
+            self.layout(text);
+            for id in due {
+                self.send(id, &Event::Timer, text);
+            }
+        }
         if self.anim.is_empty() {
             return;
         }
@@ -875,27 +1117,72 @@ impl Ui {
         if let Some(root) = self.root {
             self.paint_node(root, &mut scene, text);
         }
+        self.paint_tooltip(&mut scene, text);
         self.paint_dirty = false;
         self.damage = Rect::ZERO;
         scene
     }
 
+    fn paint_tooltip(&self, scene: &mut Scene, text: &mut dyn TextMeasure) {
+        let Some((t, p)) = &self.tooltip else { return };
+        let th = &self.theme;
+        let style = crate::widgets::TextRole::Caption.style(th);
+        let pad = th.spacing.sm;
+        let max_w = (self.viewport.w * 0.5).max(200.0);
+        let w = text.width(t, &style).min(max_w) + 2.0 * pad;
+        let h = style.line_height + 2.0 * th.spacing.xs;
+        let mut x = p.x + 4.0;
+        let mut y = p.y + 20.0;
+        if x + w > self.viewport.w - 4.0 {
+            x = (self.viewport.w - 4.0 - w).max(0.0);
+        }
+        if y + h > self.viewport.h - 4.0 {
+            y = (p.y - h - 8.0).max(0.0);
+        }
+        let r = Rect::new(x.round(), y.round(), w.ceil(), h);
+        let prev = scene.enter_level(8);
+        let prev_clip = scene.set_clip(Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h));
+        scene.bordered(
+            r,
+            th.radii.sm,
+            th.colors.surface_raised,
+            1.0,
+            th.colors.border,
+        );
+        scene.push_clip(r.inset(pad / 2.0));
+        scene.text(
+            Point::new(r.x + pad, r.y + th.spacing.xs),
+            t,
+            style,
+            th.colors.text,
+            w - 2.0 * pad,
+        );
+        scene.set_clip(prev_clip);
+        scene.restore_level(prev);
+    }
+
     fn paint_node(&mut self, id: WidgetId, scene: &mut Scene, text: &mut dyn TextMeasure) {
         let state = self.state_of(id);
-        let (rect, clip, clips) = {
+        let (rect, clip, clips, floats) = {
             let Some(n) = self.node(id) else { return };
-            (n.rect, n.clip, n.widget.clips_children())
+            (n.rect, n.clip, n.widget.clips_children(), n.widget.floats())
         };
         let visible = !clip.intersect(&rect).is_empty();
         if !visible && (clips || self.children(id).is_empty()) {
             return;
         }
+        let level = floats.then(|| {
+            let l = scene.level() + 1;
+            scene.enter_level(l)
+        });
         let run = |ui: &mut Ui, scene: &mut Scene, text: &mut dyn TextMeasure, over: bool| {
             let mut req = Requests::default();
             {
                 let Ui { slots, theme, .. } = ui;
                 let n = slots[id.index as usize].node.as_mut().expect("live");
-                scene.set_clip(clip);
+                // A widget that clips its children also clips its own
+                // painting (rows partly below its edge, e.g. the editor).
+                scene.set_clip(if clips { clip.intersect(&rect) } else { clip });
                 let mut cx = PaintCx {
                     id,
                     rect,
@@ -943,6 +1230,9 @@ impl Ui {
                 scene.set_clip(prev_clip);
                 scene.set_layer(prev_layer);
             }
+        }
+        if let Some(prev) = level {
+            scene.restore_level(prev);
         }
     }
 

@@ -364,7 +364,12 @@ fn button_clicks_only_when_released_inside() {
     ui.dispatch(mv(299.0, 99.0), &mut m);
     assert!(!ui.widget::<Button>(btn).unwrap().is_pressed());
     ui.dispatch(up(299.0, 99.0), &mut m);
-    assert!(ui.take_actions().is_empty(), "released outside: no click");
+    assert!(
+        ui.take_actions()
+            .iter()
+            .all(|a| a.kind == ActionKind::Focused),
+        "released outside: no click"
+    );
     ui.dispatch(down(cx, cy), &mut m);
     ui.dispatch(up(cx, cy), &mut m);
     assert_eq!(
@@ -468,7 +473,12 @@ fn text_input_typing_ime_and_actions() {
     let t = ui.widget::<TextInput>(input).unwrap();
     assert_eq!(t.text(), "ab日");
     assert_eq!(t.preedit(), None);
-    let kinds: Vec<ActionKind> = ui.take_actions().into_iter().map(|a| a.kind).collect();
+    let kinds: Vec<ActionKind> = ui
+        .take_actions()
+        .into_iter()
+        .map(|a| a.kind)
+        .filter(|k| *k != ActionKind::Focused)
+        .collect();
     assert_eq!(
         kinds,
         [
@@ -700,4 +710,200 @@ fn icons_in_buttons_and_list_rows() {
             .flat_map(|l| &l.icons)
             .any(|i| i.icon == crate::Icon::Sun)
     );
+}
+
+fn grow() -> Style {
+    Style {
+        flex_grow: 1.0,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn split_lays_out_tracks_and_drags_its_sash() {
+    use crate::widgets::{Axis, Split, Track};
+    let l = log();
+    let mut ui = ui(1004.0, 300.0);
+    let root = ui.add(Container::row());
+    ui.set_root(root);
+    let split = ui.add_to(
+        root,
+        Split::new(
+            Axis::Horizontal,
+            vec![Track::Fixed(200.0), Track::Flex(1.0)],
+        ),
+    );
+    let a = ui.add_to(split, Probe::new("a", grow(), &l));
+    let b = ui.add_to(split, Probe::new("b", grow(), &l));
+    ui.layout(&mut MonoMeasure);
+    assert_eq!(ui.rect(a).unwrap(), Rect::new(0.0, 0.0, 200.0, 300.0));
+    assert_eq!(ui.rect(b).unwrap(), Rect::new(204.0, 0.0, 800.0, 300.0));
+    // The sash is the split itself.
+    assert_eq!(ui.hit_test(Point::new(202.0, 50.0)), Some(split));
+    ui.dispatch(mv(202.0, 50.0), &mut MonoMeasure);
+    assert_eq!(ui.cursor(), CursorIcon::ResizeHorizontal);
+    ui.dispatch(down(202.0, 50.0), &mut MonoMeasure);
+    ui.dispatch(mv(302.0, 50.0), &mut MonoMeasure);
+    ui.dispatch(up(302.0, 50.0), &mut MonoMeasure);
+    ui.layout(&mut MonoMeasure);
+    assert_eq!(ui.rect(a).unwrap().w, 300.0);
+    assert!(
+        ui.take_actions()
+            .iter()
+            .any(|a| a.kind == ActionKind::Resized)
+    );
+    // Hiding a pane (child and track) gives its space to the other.
+    ui.set_hidden(a, true);
+    ui.update::<Split, _>(split, |s| s.set_track_hidden(0, true));
+    ui.layout(&mut MonoMeasure);
+    assert_eq!(ui.rect(b).unwrap(), Rect::new(0.0, 0.0, 1004.0, 300.0));
+    assert!(ui.rect(a).unwrap().is_empty());
+}
+
+#[test]
+fn posted_events_and_timers() {
+    let l = log();
+    let (mut ui, a, _b, c) = sample(&l);
+    ui.update::<Probe, _>(c, |p| p.handles = false);
+    ui.post(
+        c,
+        Event::Command {
+            id: "x".into(),
+            arg: None,
+        },
+    );
+    assert!(ui.has_posted());
+    assert!(take(&l).is_empty(), "delivered only on flush");
+    ui.flush_posted(&mut MonoMeasure);
+    // Unhandled commands bubble: c, then b, then the root (a container).
+    assert_eq!(take(&l), vec!["c:other", "b:other"]);
+    // Timers: a widget asking for one gets Event::Timer when it is due.
+    struct T(Rc<RefCell<Vec<String>>>);
+    impl Widget for T {
+        fn event(&mut self, cx: &mut EventCx, ev: &Event) -> bool {
+            match ev {
+                Event::FocusGained => cx.request_timer(Duration::from_millis(5)),
+                Event::Timer => self.0.borrow_mut().push("timer".into()),
+                _ => {}
+            }
+            true
+        }
+        fn focusable(&self) -> bool {
+            true
+        }
+    }
+    let t = ui.add_to(a, T(l.clone()));
+    ui.set_focus(Some(t), &mut MonoMeasure);
+    let due = ui.next_wakeup().expect("timer wakeup");
+    ui.tick(due - Duration::from_millis(1), &mut MonoMeasure);
+    assert!(take(&l).is_empty());
+    ui.tick(due, &mut MonoMeasure);
+    assert_eq!(take(&l), vec!["timer"]);
+    assert_eq!(ui.next_wakeup(), None, "idle again");
+}
+
+#[test]
+fn popup_floats_and_dismisses() {
+    use crate::widgets::{Anchor, Menu, MenuItem, Popup};
+    let l = log();
+    let (mut ui, _a, b, _c) = sample(&l);
+    let root = ui.root().unwrap();
+    let popup = ui.add_to(
+        root,
+        Popup::new("Menu", Anchor::At(Point::new(390.0, 10.0))),
+    );
+    let menu = ui.add_to(
+        popup,
+        Menu::new(
+            "Menu",
+            vec![MenuItem::command("Close", "Ctrl+W"), MenuItem::Separator],
+        ),
+    );
+    ui.layout(&mut MonoMeasure);
+    let m = ui.rect(menu).unwrap();
+    // Moved left so it stays inside the 400-px window.
+    assert!(m.right() <= 400.0 && m.w > 100.0, "{m:?}");
+    // The menu paints on a higher stacking level than the tree below.
+    let scene = ui.paint(&mut MonoMeasure);
+    assert!(scene.layers.len() > crate::scene::layers::PER_LEVEL);
+    // A press on the menu item activates it; a press outside dismisses.
+    let item = Point::new(m.x + 20.0, m.y + 12.0);
+    ui.dispatch(down(item.x, item.y), &mut MonoMeasure);
+    ui.dispatch(up(item.x, item.y), &mut MonoMeasure);
+    assert!(
+        ui.take_actions()
+            .iter()
+            .any(|a| a.kind == ActionKind::Activated(0))
+    );
+    ui.dispatch(down(5.0, 290.0), &mut MonoMeasure);
+    let acts = ui.take_actions();
+    assert!(
+        acts.iter()
+            .any(|a| a.source == popup && a.kind == ActionKind::Dismissed)
+    );
+    assert!(
+        !take(&l).iter().any(|e| e.starts_with("b:down")),
+        "backdrop eats the press"
+    );
+    let _ = b;
+}
+
+#[test]
+fn tooltips_show_after_a_rest_and_hide_on_input() {
+    let mut ui = ui(400.0, 300.0);
+    let root = ui.add(Container::row());
+    ui.set_root(root);
+    let b = ui.add_to(
+        root,
+        Button::new("Split Editor")
+            .icon(crate::Icon::Search)
+            .icon_only(),
+    );
+    ui.layout(&mut MonoMeasure);
+    let c = ui.rect(b).unwrap().center();
+    ui.dispatch(mv(c.x, c.y), &mut MonoMeasure);
+    assert_eq!(ui.tooltip(), None);
+    let due = ui.next_wakeup().expect("tooltip timer");
+    ui.tick(due, &mut MonoMeasure);
+    assert_eq!(ui.tooltip(), Some("Split Editor"));
+    let scene = ui.paint(&mut MonoMeasure);
+    assert!(scene.texts().any(|t| t.text == "Split Editor"));
+    ui.dispatch(key(NamedKey::Escape), &mut MonoMeasure);
+    assert_eq!(ui.tooltip(), None);
+    assert_eq!(ui.next_wakeup(), None);
+}
+
+#[test]
+fn clipping_widgets_clip_their_own_painting() {
+    struct Rows(bool);
+    impl Widget for Rows {
+        fn style(&self, _t: &Theme) -> Style {
+            sized(100.0, 30.0)
+        }
+        fn clips_children(&self) -> bool {
+            self.0
+        }
+        fn paint(&mut self, cx: &mut PaintCx) {
+            let r = cx.rect();
+            let style = crate::widgets::TextRole::Body.style(cx.theme());
+            // A row that starts inside and ends below the widget.
+            cx.scene().text(
+                Point::new(r.x, r.bottom() - 5.0),
+                "row",
+                style,
+                patina_theme::Color::hex(0xffffff),
+                50.0,
+            );
+        }
+    }
+    let mut ui = ui(200.0, 200.0);
+    let root = ui.add(Container::column());
+    ui.set_root(root);
+    let a = ui.add_to(root, Rows(true));
+    let b = ui.add_to(root, Rows(false));
+    let scene = ui.paint(&mut MonoMeasure);
+    let clips: Vec<Rect> = scene.texts().map(|t| t.clip).collect();
+    assert_eq!(clips[0], ui.rect(a).unwrap(), "clipped to its own rect");
+    assert_eq!(clips[1], Rect::new(0.0, 0.0, 200.0, 200.0), "not clipped");
+    let _ = b;
 }

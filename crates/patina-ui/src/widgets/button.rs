@@ -217,6 +217,10 @@ impl Widget for Button {
         scene.set_clip(prev);
     }
 
+    fn tooltip(&self, _pos: Point, _rect: Rect) -> Option<String> {
+        (self.label_hidden && !self.label.is_empty()).then(|| self.label.clone())
+    }
+
     fn role(&self) -> accesskit::Role {
         accesskit::Role::Button
     }

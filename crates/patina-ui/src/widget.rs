@@ -43,6 +43,23 @@ pub enum ActionKind {
     Activated(usize),
     /// The caret or selection of a text widget moved without a text change.
     CaretMoved,
+    /// A split's pane sizes changed by dragging a sash.
+    Resized,
+    /// A tab was clicked (or chosen by assistive technology).
+    TabSelected(usize),
+    /// A tab's close button (or a middle click) asked to close it.
+    TabClosed(usize),
+    /// A tab was dragged to another position in the same bar.
+    TabMoved { from: usize, to: usize },
+    /// A tab was dragged out of its bar and released at
+    /// [`crate::Ui::pointer`] (e.g. onto another editor group).
+    TabDropped(usize),
+    /// A popup was dismissed (Escape, or a click outside it).
+    Dismissed,
+    /// A tree row was expanded (`true`) or collapsed.
+    Expanded(usize, bool),
+    /// Keyboard focus moved to the action's source widget.
+    Focused,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +93,7 @@ pub(crate) struct Requests {
     pub anim: bool,
     pub actions: Vec<ActionKind>,
     pub ime_area: Option<Rect>,
+    pub timer: Option<std::time::Duration>,
 }
 
 macro_rules! common_cx_methods {
@@ -116,6 +134,12 @@ macro_rules! common_cx_methods {
         /// Ask for another [`Event::AnimFrame`] at the next frame.
         pub fn request_anim_frame(&mut self) {
             self.req.anim = true;
+        }
+
+        /// Deliver [`Event::Timer`] to this widget after `after` (replaces
+        /// an earlier timer of this widget). No frames run meanwhile.
+        pub fn request_timer(&mut self, after: std::time::Duration) {
+            self.req.timer = Some(after);
         }
     };
 }
@@ -296,6 +320,13 @@ pub trait Widget: Any {
     /// Called after every layout pass with the node's final size.
     fn layout(&mut self, _info: &LayoutInfo) {}
 
+    /// After `layout`: the style depends on the layout result and changed
+    /// (e.g. a popup moving inside the window). The tree restyles and lays
+    /// out once more.
+    fn wants_restyle(&self) -> bool {
+        false
+    }
+
     /// Returns true if the event was handled (stops bubbling).
     fn event(&mut self, _cx: &mut EventCx, _event: &Event) -> bool {
         false
@@ -320,6 +351,12 @@ pub trait Widget: Any {
         CursorIcon::Default
     }
 
+    /// Text shown after the pointer rests over this widget at `pos`
+    /// (window coordinates). The deepest hovered widget with one wins.
+    fn tooltip(&self, _pos: Point, _rect: Rect) -> Option<String> {
+        None
+    }
+
     /// Children are shifted by minus this offset (scroll containers).
     fn scroll_offset(&self) -> Point {
         Point::ZERO
@@ -327,6 +364,19 @@ pub trait Widget: Any {
 
     /// Children are clipped to this widget's rectangle.
     fn clips_children(&self) -> bool {
+        false
+    }
+
+    /// This widget and its subtree paint one stacking level above their
+    /// parent (popups, menus, tooltips), and are not clipped by ancestors.
+    fn floats(&self) -> bool {
+        false
+    }
+
+    /// Scroll containers: bring `target` (a descendant's rectangle, window
+    /// coordinates) into view; `own` is this widget's rectangle. Returns
+    /// whether the offset changed. Called when Tab moves focus.
+    fn scroll_into_view(&mut self, _target: Rect, _own: Rect) -> bool {
         false
     }
 

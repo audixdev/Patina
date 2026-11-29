@@ -83,6 +83,11 @@ pub struct KeyEvent {
     pub text: Option<String>,
     pub modifiers: Modifiers,
     pub repeat: bool,
+    /// The physical key as the character it has on a US layout (`'a'`,
+    /// `'1'`, `'/'`, `` '`' ``), for printable keys. Keybindings match it
+    /// (VS Code's `keyboard.dispatch: code`), so `ctrl+shift+/` works
+    /// although the logical key is `?`.
+    pub physical: Option<char>,
 }
 
 impl KeyEvent {
@@ -92,15 +97,24 @@ impl KeyEvent {
             text: None,
             modifiers,
             repeat: false,
+            physical: None,
         }
     }
 
+    /// A character key; `physical` is guessed from `s` (its lowercase form
+    /// if it is a single ASCII character).
     pub fn character(s: &str, modifiers: Modifiers) -> Self {
+        let mut chars = s.chars();
+        let physical = match (chars.next(), chars.next()) {
+            (Some(c), None) if c.is_ascii_graphic() => Some(c.to_ascii_lowercase()),
+            _ => None,
+        };
         Self {
             key: Key::Character(s.to_owned()),
             text: (!modifiers.ctrl && !modifiers.meta).then(|| s.to_owned()),
             modifiers,
             repeat: false,
+            physical,
         }
     }
 
@@ -180,6 +194,15 @@ pub enum Event {
         /// Extra data (e.g. the target of `SetTextSelection`).
         data: Option<accesskit::ActionData>,
     },
+    /// A command sent by the application (keybindings, the command
+    /// palette), e.g. `cursorDown`. `arg` carries a plain-text argument
+    /// (the text of `type`). Bubbles like a key event.
+    Command {
+        id: String,
+        arg: Option<String>,
+    },
+    /// A timer requested with `EventCx::request_timer` fired.
+    Timer,
 }
 
 impl Event {

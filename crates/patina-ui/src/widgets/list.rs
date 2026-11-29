@@ -1,6 +1,6 @@
 use super::TextRole;
 use super::button::ICON_SIZE;
-use super::scroll_view::paint_scrollbar;
+use super::scroll_view::{ScrollbarDrag, paint_scrollbar};
 use crate::event::{Event, NamedKey, PointerButton};
 use crate::geom::{Point, Rect};
 use crate::icons::Icon;
@@ -17,6 +17,14 @@ pub trait ListModel {
     /// Optional icon before the label.
     fn icon(&self, _index: usize) -> Option<Icon> {
         None
+    }
+    /// Optional muted text at the right end of the row (a keybinding).
+    fn detail(&self, _index: usize) -> Option<Cow<'_, str>> {
+        None
+    }
+    /// Char indices of the label to highlight (fuzzy-match positions).
+    fn highlights(&self, _index: usize) -> &[usize] {
+        &[]
     }
     fn is_empty(&self) -> bool {
         self.len() == 0
@@ -43,6 +51,8 @@ pub struct VirtualList {
     scroll: Scroller,
     view_h: f32,
     row_h: f32,
+    drag: Option<ScrollbarDrag>,
+    style: taffy::Style,
 }
 
 impl VirtualList {
@@ -55,7 +65,23 @@ impl VirtualList {
             scroll: Scroller::default(),
             view_h: 0.0,
             row_h: 22.0,
+            drag: None,
+            style: taffy::Style {
+                flex_grow: 1.0,
+                flex_basis: taffy::Dimension::length(0.0),
+                min_size: taffy::Size {
+                    width: taffy::LengthPercentageAuto::length(0.0),
+                    height: taffy::LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            },
         }
+    }
+
+    /// Changes the flexbox style (the default grows to fill its parent).
+    pub fn with_style(mut self, f: impl FnOnce(&mut taffy::Style)) -> Self {
+        f(&mut self.style);
+        self
     }
 
     pub fn set_model(&mut self, model: impl ListModel + 'static) {
@@ -137,15 +163,7 @@ impl VirtualList {
 
 impl Widget for VirtualList {
     fn style(&self, _theme: &Theme) -> taffy::Style {
-        taffy::Style {
-            flex_grow: 1.0,
-            flex_basis: taffy::Dimension::length(0.0),
-            min_size: taffy::Size {
-                width: taffy::LengthPercentageAuto::length(0.0),
-                height: taffy::LengthPercentageAuto::length(0.0),
-            },
-            ..Default::default()
-        }
+        self.style.clone()
     }
 
     fn layout(&mut self, info: &LayoutInfo) {
@@ -184,6 +202,17 @@ impl Widget for VirtualList {
                 cx.request_paint();
                 true
             }
+            Event::PointerMove { pos, .. } if self.drag.is_some() && cx.has_capture() => {
+                let d = self.drag.expect("checked");
+                self.scroll
+                    .scroll_to(d.offset_for(rect, self.scroll.max(), *pos));
+                cx.request_paint();
+                true
+            }
+            Event::PointerUp { .. } if self.drag.is_some() => {
+                self.drag = None;
+                true
+            }
             Event::PointerMove { pos, .. } => {
                 let row = self.row_at(rect, *pos);
                 if row != self.hover_row {
@@ -203,6 +232,14 @@ impl Widget for VirtualList {
                 clicks,
                 ..
             } => {
+                if let Some((d, off)) =
+                    ScrollbarDrag::begin(rect, true, self.scroll.offset(), self.scroll.max(), *pos)
+                {
+                    self.scroll.scroll_to(off);
+                    self.drag = Some(d);
+                    cx.request_paint();
+                    return true;
+                }
                 if let Some(i) = self.row_at(rect, *pos) {
                     self.select_and_emit(cx, i);
                     if *clicks >= 2 {
@@ -262,19 +299,41 @@ impl Widget for VirtualList {
         let theme = cx.theme();
         let style = TextRole::Body.style(theme);
         let pad_x = theme.spacing.lg;
-        let (active, hover, text, icon_color) = (
+        let (active, hover, text, icon_color, accent) = (
             theme.colors.list_active,
             theme.colors.list_hover,
             theme.colors.text,
             theme.colors.text_muted,
+            theme.colors.accent,
         );
         let icon_gap = theme.spacing.sm;
         let off = self.scroll.offset().round();
         let text_dy = ((self.row_h - style.line_height) / 2.0).max(0.0);
         let rows = self.visible_rows();
+        // Measure details and highlight runs before borrowing the scene.
+        let mut extra: Vec<(f32, Vec<(f32, String)>)> = Vec::new();
+        for i in rows.clone() {
+            let dw = self
+                .model
+                .detail(i)
+                .map(|d| cx.text().width(&d, &style))
+                .unwrap_or(0.0);
+            let hl = self.model.highlights(i);
+            let mut runs = Vec::new();
+            if !hl.is_empty() {
+                let label = self.model.label(i);
+                for (k, (b, ch)) in label.char_indices().enumerate() {
+                    if hl.contains(&k) {
+                        let x = cx.text().x_for_index(&label, &style, b);
+                        runs.push((x, ch.to_string()));
+                    }
+                }
+            }
+            extra.push((dw, runs));
+        }
         let scene = cx.scene();
         let prev = scene.push_clip(r);
-        for i in rows {
+        for (k, i) in rows.enumerate() {
             let y = r.y + i as f32 * self.row_h - off;
             let row = Rect::new(r.x, y, r.w, self.row_h);
             if self.selected == Some(i) {
@@ -289,7 +348,36 @@ impl Widget for VirtualList {
                 scene.icon(Rect::new(x, iy, ICON_SIZE, ICON_SIZE), icon, icon_color);
                 x += ICON_SIZE + icon_gap;
             }
-            scene.text(Point::new(x, y + text_dy), &label, style, text, r.w - pad_x);
+            let (dw, runs) = &extra[k];
+            let label_w =
+                (r.right() - pad_x - x - if *dw > 0.0 { dw + pad_x } else { 0.0 }).max(0.0);
+            let lp = scene.push_clip(Rect::new(x, y, label_w, self.row_h));
+            scene.text(Point::new(x, y + text_dy), &label, style, text, label_w);
+            // Highlighted characters: drawn again in the accent colour, on
+            // top (same positions, so the plain glyph is covered).
+            for (hx, ch) in runs {
+                let under = Rect::new(
+                    x + hx,
+                    y + text_dy + style.line_height - 2.0,
+                    style.size * 0.6,
+                    1.0,
+                );
+                scene.fill(under, accent);
+                scene.text(
+                    Point::new(x + hx, y + text_dy),
+                    ch,
+                    style,
+                    accent,
+                    style.size,
+                );
+            }
+            scene.set_clip(lp);
+            if *dw > 0.0
+                && let Some(d) = self.model.detail(i)
+            {
+                let dx = r.right() - pad_x - dw;
+                scene.text(Point::new(dx, y + text_dy), &d, style, icon_color, *dw);
+            }
         }
         scene.set_clip(prev);
     }

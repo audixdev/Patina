@@ -20,7 +20,7 @@ use winit::event::{
     ElementState, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key as WKey, ModifiersState, NamedKey as WNamed};
+use winit::keyboard::{Key as WKey, KeyCode, ModifiersState, NamedKey as WNamed, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 /// Pixels scrolled per wheel notch (about three lines of body text).
@@ -44,6 +44,22 @@ pub trait App: 'static {
     fn ready(&self, _ui: &Ui) -> bool {
         true
     }
+
+    /// A key was pressed, before it reaches the focused widget. Return
+    /// true to consume it (keybindings); commands for widgets go through
+    /// [`Ui::post`].
+    fn key(&mut self, _ui: &mut Ui, _key: &KeyEvent) -> bool {
+        false
+    }
+
+    /// The user asked to close the window. Return false to keep it open
+    /// (e.g. to ask about unsaved changes, then call [`Ui::request_exit`]).
+    fn close_requested(&mut self, _ui: &mut Ui) -> bool {
+        true
+    }
+
+    /// The window is closing (save state). Not called on a crash.
+    fn exiting(&mut self, _ui: &mut Ui) {}
 }
 
 pub enum UserEvent<M> {
@@ -258,14 +274,23 @@ impl<A: App> Runner<A> {
         Ok(())
     }
 
+    /// Routes one input event: keys go to the app's keybindings first.
+    fn input(&mut self, ev: Event) {
+        let Some(st) = self.state.as_mut() else {
+            return;
+        };
+        route_input(&mut self.app, &mut self.ui, &mut st.text, ev);
+    }
+
     /// After any input: hand actions to the app, sync cursor/IME, and ask
     /// for a frame only if something changed.
-    fn after_input(&mut self) {
+    fn after_input(&mut self, event_loop: &ActiveEventLoop) {
         let Some(st) = self.state.as_mut() else {
             return;
         };
         // Actions can trigger more actions (the app may mutate widgets).
         for _ in 0..16 {
+            self.ui.flush_posted(&mut st.text);
             let actions = self.ui.take_actions();
             if actions.is_empty() {
                 break;
@@ -273,6 +298,15 @@ impl<A: App> Runner<A> {
             for a in actions {
                 self.app.action(&mut self.ui, a);
             }
+        }
+        if let Some(t) = self.ui.take_window_title() {
+            st.window.set_title(&t);
+            st.title = t;
+        }
+        if self.ui.exit_requested() {
+            self.app.exiting(&mut self.ui);
+            event_loop.exit();
+            return;
         }
         let cursor = self.ui.cursor();
         if cursor != st.cursor {
@@ -308,10 +342,11 @@ impl<A: App> Runner<A> {
             match (b.step)(&self.ui) {
                 Some(ev) => {
                     bench_t0 = Some(Instant::now());
-                    self.ui.dispatch(ev, &mut st.text);
+                    route_input(&mut self.app, &mut self.ui, &mut st.text, ev);
                     for a in self.ui.take_actions() {
                         self.app.action(&mut self.ui, a);
                     }
+                    self.ui.flush_posted(&mut st.text);
                 }
                 None => {
                     b.report();
@@ -424,12 +459,12 @@ impl<A: App> ApplicationHandler<UserEvent<A::Message>> for Runner<A> {
         }
     }
 
-    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if let StartCause::ResumeTimeReached { .. } = cause
             && let Some(st) = self.state.as_mut()
         {
             self.ui.tick(Instant::now(), &mut st.text);
-            self.after_input();
+            self.after_input(event_loop);
         }
     }
 
@@ -440,7 +475,7 @@ impl<A: App> ApplicationHandler<UserEvent<A::Message>> for Runner<A> {
         });
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent<A::Message>) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent<A::Message>) {
         match event {
             UserEvent::App(m) => self.app.message(&mut self.ui, m),
             UserEvent::A11y(ev) => {
@@ -466,7 +501,7 @@ impl<A: App> ApplicationHandler<UserEvent<A::Message>> for Runner<A> {
                 }
             }
         }
-        self.after_input();
+        self.after_input(event_loop);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -479,7 +514,12 @@ impl<A: App> ApplicationHandler<UserEvent<A::Message>> for Runner<A> {
         let mods = modifiers(st.modifiers);
         let ev = match event {
             WindowEvent::CloseRequested => {
-                event_loop.exit();
+                if self.app.close_requested(&mut self.ui) {
+                    self.app.exiting(&mut self.ui);
+                    event_loop.exit();
+                } else {
+                    self.after_input(event_loop);
+                }
                 return;
             }
             WindowEvent::RedrawRequested => {
@@ -516,6 +556,7 @@ impl<A: App> ApplicationHandler<UserEvent<A::Message>> for Runner<A> {
                     text,
                     modifiers: mods,
                     repeat: event.repeat,
+                    physical: us_char(event.physical_key),
                 }))
             }
             WindowEvent::Ime(ime) => Some(Event::Ime(match ime {
@@ -585,11 +626,82 @@ impl<A: App> ApplicationHandler<UserEvent<A::Message>> for Runner<A> {
             _ => None,
         };
         if let Some(ev) = ev {
-            let st = self.state.as_mut().expect("window state");
-            self.ui.dispatch(ev, &mut st.text);
+            self.input(ev);
         }
-        self.after_input();
+        self.after_input(event_loop);
     }
+}
+
+/// Keys go to the app's keybindings first, then to the focused widget.
+fn route_input<A: App>(app: &mut A, ui: &mut Ui, text: &mut TextSystem, ev: Event) {
+    if let Event::Key(k) = &ev {
+        ui.flush_posted(text);
+        if app.key(ui, k) {
+            ui.flush_posted(text);
+            return;
+        }
+    }
+    ui.dispatch(ev, text);
+}
+
+/// The character a physical key has on a US layout (for keybindings).
+fn us_char(k: PhysicalKey) -> Option<char> {
+    let PhysicalKey::Code(c) = k else {
+        return None;
+    };
+    use KeyCode as K;
+    Some(match c {
+        K::KeyA => 'a',
+        K::KeyB => 'b',
+        K::KeyC => 'c',
+        K::KeyD => 'd',
+        K::KeyE => 'e',
+        K::KeyF => 'f',
+        K::KeyG => 'g',
+        K::KeyH => 'h',
+        K::KeyI => 'i',
+        K::KeyJ => 'j',
+        K::KeyK => 'k',
+        K::KeyL => 'l',
+        K::KeyM => 'm',
+        K::KeyN => 'n',
+        K::KeyO => 'o',
+        K::KeyP => 'p',
+        K::KeyQ => 'q',
+        K::KeyR => 'r',
+        K::KeyS => 's',
+        K::KeyT => 't',
+        K::KeyU => 'u',
+        K::KeyV => 'v',
+        K::KeyW => 'w',
+        K::KeyX => 'x',
+        K::KeyY => 'y',
+        K::KeyZ => 'z',
+        K::Digit0 | K::Numpad0 => '0',
+        K::Digit1 | K::Numpad1 => '1',
+        K::Digit2 | K::Numpad2 => '2',
+        K::Digit3 | K::Numpad3 => '3',
+        K::Digit4 | K::Numpad4 => '4',
+        K::Digit5 | K::Numpad5 => '5',
+        K::Digit6 | K::Numpad6 => '6',
+        K::Digit7 | K::Numpad7 => '7',
+        K::Digit8 | K::Numpad8 => '8',
+        K::Digit9 | K::Numpad9 => '9',
+        K::Backquote => '`',
+        K::Minus | K::NumpadSubtract => '-',
+        K::Equal => '=',
+        K::BracketLeft => '[',
+        K::BracketRight => ']',
+        K::Backslash | K::IntlBackslash => '\\',
+        K::Semicolon => ';',
+        K::Quote => '\'',
+        K::Comma | K::NumpadComma => ',',
+        K::Period | K::NumpadDecimal => '.',
+        K::Slash | K::NumpadDivide => '/',
+        K::NumpadAdd => '+',
+        K::NumpadMultiply => '*',
+        _ => return None,
+    })
 }
 
 fn logical(p: PhysicalPosition<f64>, scale: f64) -> Point {

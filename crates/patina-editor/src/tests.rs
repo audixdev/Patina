@@ -159,7 +159,11 @@ fn typing_edits_and_reports() {
         format!("héllo{}x", patina_text::LineEnding::native().as_str())
     );
     let actions = t.ui.take_actions();
-    assert!(actions.iter().all(|a| a.kind == ActionKind::TextChanged));
+    assert!(
+        actions
+            .iter()
+            .all(|a| matches!(a.kind, ActionKind::TextChanged | ActionKind::Focused))
+    );
     t.key(NamedKey::ArrowLeft, Modifiers::NONE);
     let actions = t.ui.take_actions();
     assert_eq!(

@@ -57,13 +57,20 @@ pub mod layers {
     pub const OVERLAY: usize = 1;
     /// Popups, menus and tooltips.
     pub const POPUP: usize = 2;
+    /// Layers per stacking level. Floating widgets (`Widget::floats`)
+    /// paint their subtree one level up, so their own overlays (scroll
+    /// bars, focus rings) stay above their background.
+    pub const PER_LEVEL: usize = 3;
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     pub layers: Vec<Layer>,
     clip: Rect,
+    /// Absolute layer index.
     layer: usize,
+    /// Absolute index of the current stacking level's `BASE` layer.
+    base: usize,
     /// Primitives skipped because they were entirely clipped.
     pub culled: usize,
 }
@@ -74,6 +81,7 @@ impl Scene {
             layers: vec![Layer::default()],
             clip: viewport,
             layer: 0,
+            base: 0,
             culled: 0,
         }
     }
@@ -94,16 +102,47 @@ impl Scene {
         self.set_clip(next)
     }
 
-    /// Selects the layer later primitives go to; returns the previous one.
+    /// Selects the layer (relative to the current stacking level) later
+    /// primitives go to; returns the previous one.
     pub fn set_layer(&mut self, layer: usize) -> usize {
-        if self.layers.len() <= layer {
-            self.layers.resize_with(layer + 1, Layer::default);
+        let abs = self.base + layer;
+        if self.layers.len() <= abs {
+            self.layers.resize_with(abs + 1, Layer::default);
         }
-        std::mem::replace(&mut self.layer, layer)
+        std::mem::replace(&mut self.layer, abs) - self.base
     }
 
+    /// The current layer, relative to the stacking level.
     pub fn layer(&self) -> usize {
-        self.layer
+        self.layer - self.base
+    }
+
+    /// Enters stacking level `level` (0 = normal content) at its `BASE`
+    /// layer; returns the previous `(level, relative layer)` for
+    /// [`Scene::restore_level`].
+    pub fn enter_level(&mut self, level: usize) -> (usize, usize) {
+        let prev = (self.base / layers::PER_LEVEL, self.layer());
+        self.base = level * layers::PER_LEVEL;
+        self.layer = self.base;
+        self.ensure_layer();
+        prev
+    }
+
+    pub fn restore_level(&mut self, prev: (usize, usize)) {
+        self.base = prev.0 * layers::PER_LEVEL;
+        self.layer = self.base + prev.1;
+        self.ensure_layer();
+    }
+
+    fn ensure_layer(&mut self) {
+        if self.layers.len() <= self.layer {
+            self.layers.resize_with(self.layer + 1, Layer::default);
+        }
+    }
+
+    /// The current stacking level.
+    pub fn level(&self) -> usize {
+        self.base / layers::PER_LEVEL
     }
 
     pub fn quad(&mut self, q: QuadPrim) {

@@ -28,8 +28,9 @@ a line naming the source path and commit.
 
 2. Lucide icons (subset, shipped)
 
-   Location: assets/icons/lucide/ (check, chevron-down, chevron-right, file,
-             folder, moon, search, settings, sun, x)
+   Location: assets/icons/lucide/ (blocks, check, chevron-down,
+             chevron-right, file, files, folder, git-branch, moon, search,
+             settings, sun, x)
    Source:   lucide-static 1.72.0, https://lucide.dev
    License:  ISC; icons derived from Feather are also under MIT
              (full text below and in assets/icons/lucide/LICENSE)
