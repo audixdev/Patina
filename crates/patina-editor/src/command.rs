@@ -143,6 +143,116 @@ impl Command {
         }
     }
 
+    /// Every command (with its VS Code ID) that a keybinding or the
+    /// command palette can run; `Type` is excluded (it needs text).
+    pub fn all() -> Vec<Command> {
+        use Command::*;
+        let mut v = Vec::new();
+        for m in [
+            self::Move::Left,
+            self::Move::Right,
+            self::Move::WordLeft,
+            self::Move::WordRight,
+            self::Move::Up,
+            self::Move::Down,
+            self::Move::LineStart,
+            self::Move::LineEnd,
+            self::Move::PageUp,
+            self::Move::PageDown,
+            self::Move::BufferStart,
+            self::Move::BufferEnd,
+        ] {
+            v.push(Move(m, false));
+            v.push(Move(m, true));
+        }
+        v.extend([
+            ScrollLine { down: true },
+            ScrollLine { down: false },
+            AddCaret { down: true },
+            AddCaret { down: false },
+            SelectAll,
+            ExpandLineSelection,
+            Collapse,
+            Undo,
+            Redo,
+            Cut,
+            Copy,
+            Paste,
+            Tab,
+            Outdent,
+            Indent,
+            Backspace,
+            Delete,
+            DeleteWordLeft,
+            DeleteWordRight,
+            DeleteLines,
+            MoveLines { down: true },
+            MoveLines { down: false },
+            CopyLines { down: true },
+            CopyLines { down: false },
+            InsertLineBelow,
+            InsertLineAbove,
+            ToggleLineComment,
+            ToggleWordWrap,
+        ]);
+        v
+    }
+
+    /// The command for a VS Code command ID. `type` takes its text from
+    /// `arg` (a newline types Enter).
+    pub fn from_id(id: &str, arg: Option<&str>) -> Option<Command> {
+        if id == "type" {
+            return match arg? {
+                "\n" => Some(Command::Newline),
+                t if !t.is_empty() => Some(Command::Type(t.to_owned())),
+                _ => None,
+            };
+        }
+        // VS Code IDs that run the same command here.
+        let id = match id {
+            "editor.action.outdentLines" => "outdent",
+            "cancelSelection" => "removeSecondaryCursors",
+            "cursorWordRight" => "cursorWordEndRight",
+            "cursorWordRightSelect" => "cursorWordEndRightSelect",
+            "editor.action.clipboardCopyWithSyntaxHighlightingAction" => {
+                "editor.action.clipboardCopyAction"
+            }
+            id => id,
+        };
+        Command::all().into_iter().find(|c| c.id() == id)
+    }
+
+    /// A short title for the command palette.
+    pub fn title(&self) -> &'static str {
+        use Command::*;
+        match self {
+            Move(..) | ScrollLine { .. } | Type(_) | Newline | Backspace | Delete => "",
+            AddCaret { down: true } => "Add Cursor Below",
+            AddCaret { down: false } => "Add Cursor Above",
+            SelectAll => "Select All",
+            ExpandLineSelection => "Expand Line Selection",
+            Collapse => "Remove Secondary Cursors",
+            Undo => "Undo",
+            Redo => "Redo",
+            Cut => "Cut",
+            Copy => "Copy",
+            Paste => "Paste",
+            Tab => "",
+            Outdent => "Outdent Line",
+            Indent => "Indent Line",
+            DeleteWordLeft | DeleteWordRight => "",
+            DeleteLines => "Delete Line",
+            MoveLines { down: true } => "Move Line Down",
+            MoveLines { down: false } => "Move Line Up",
+            CopyLines { down: true } => "Copy Line Down",
+            CopyLines { down: false } => "Copy Line Up",
+            InsertLineBelow => "Insert Line Below",
+            InsertLineAbove => "Insert Line Above",
+            ToggleLineComment => "Toggle Line Comment",
+            ToggleWordWrap => "Toggle Word Wrap",
+        }
+    }
+
     /// Whether the command can change the text.
     pub fn edits(&self) -> bool {
         use Command::*;
@@ -287,6 +397,24 @@ mod tests {
             "unbound shortcuts bubble"
         );
         assert_eq!(ch("é", Modifiers::NONE), Some(Command::Type("é".into())));
+    }
+
+    #[test]
+    fn ids_round_trip() {
+        for c in Command::all() {
+            assert_eq!(
+                Command::from_id(c.id(), None),
+                Some(c.clone()),
+                "{}",
+                c.id()
+            );
+        }
+        assert_eq!(
+            Command::from_id("type", Some("ab")),
+            Some(Command::Type("ab".into()))
+        );
+        assert_eq!(Command::from_id("type", Some("\n")), Some(Command::Newline));
+        assert_eq!(Command::from_id("nope", None), None);
     }
 
     #[test]

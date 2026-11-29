@@ -6,7 +6,7 @@ use patina_text::{Editor, Selection, Selections};
 use patina_ui::event::{Event, ImeEvent, Modifiers, PointerButton, ScrollPhase};
 use patina_ui::geom::{Point, Rect};
 use patina_ui::theme::{FontRole, Theme};
-use patina_ui::widgets::{SCROLLBAR_W, paint_hscrollbar, paint_scrollbar};
+use patina_ui::widgets::{SCROLLBAR_W, ScrollbarDrag, paint_hscrollbar, paint_scrollbar};
 use patina_ui::{
     A11yCx, ActionKind, Clipboard, ClipboardKind, CursorIcon, EventCx, PaintCx, Scroller,
     TextMeasure, TextStyle, Widget,
@@ -121,6 +121,13 @@ pub struct EditorView {
     pub selection_clipboard: bool,
     /// Line comment prefix for Ctrl+/ (set from the language; M7).
     pub comment_prefix: Option<String>,
+    /// Handle shortcuts with the built-in VS Code Linux keymap
+    /// ([`crate::default_binding`]). The workbench turns this off and sends
+    /// [`Event::Command`]s from its keybinding engine instead; typing and
+    /// Enter are always handled here.
+    pub builtin_keymap: bool,
+    /// Dragging a scrollbar thumb.
+    bar_drag: Option<ScrollbarDrag>,
     label: String,
     /// Lines exposed to accessibility (see `a11y.rs`).
     pub(crate) a11y_window: std::cell::Cell<(usize, usize)>,
@@ -145,6 +152,8 @@ impl EditorView {
             scroll_dir: 1.0,
             selection_clipboard: cfg!(target_os = "linux"),
             comment_prefix: None,
+            builtin_keymap: true,
+            bar_drag: None,
             label: "Editor".into(),
             a11y_window: std::cell::Cell::new((0, 0)),
             prefetched: 0,
@@ -180,6 +189,15 @@ impl EditorView {
 
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// Changes `editor.tabSize` / `editor.insertSpaces` for this document.
+    pub fn set_indent(&mut self, indent: patina_text::IndentStyle) {
+        if self.editor.indent != indent {
+            self.editor.indent = indent;
+            // Tab stops change row widths: rebuild the wrap map.
+            self.wrap = WrapMap::default();
+        }
     }
 
     pub fn word_wrap(&self) -> bool {
@@ -557,6 +575,35 @@ impl EditorView {
 
     fn in_gutter(&self, rect: Rect, p: Point) -> bool {
         p.x < rect.x + self.m.gutter_w
+    }
+
+    /// The area the horizontal scrollbar spans (the text, not the gutter).
+    fn hbar_area(&self, r: Rect) -> Rect {
+        Rect::new(
+            r.x + self.m.text_x,
+            r.y,
+            (r.w - self.m.text_x - SCROLLBAR_W).max(0.0),
+            r.h,
+        )
+    }
+
+    /// A press on a scrollbar: jump there and start dragging the thumb.
+    fn start_bar_drag(&mut self, r: Rect, pos: Point) -> bool {
+        if let Some((d, off)) = ScrollbarDrag::begin(r, true, self.sy.offset(), self.sy.max(), pos)
+        {
+            self.sy.scroll_to(off);
+            self.bar_drag = Some(d);
+            return true;
+        }
+        let area = self.hbar_area(r);
+        if let Some((d, off)) =
+            ScrollbarDrag::begin(area, false, self.sx.offset(), self.sx.max(), pos)
+        {
+            self.sx.scroll_to(off);
+            self.bar_drag = Some(d);
+            return true;
+        }
+        false
     }
 
     fn pointer_down(
@@ -1067,6 +1114,29 @@ impl Widget for EditorView {
             }
             Event::PointerDown {
                 pos,
+                button: PointerButton::Primary,
+                ..
+            } if self.start_bar_drag(rect, *pos) => {
+                cx.request_paint();
+                true
+            }
+            Event::PointerMove { pos, .. } if self.bar_drag.is_some() && cx.has_capture() => {
+                let d = self.bar_drag.expect("checked");
+                if d.is_vertical() {
+                    self.sy.scroll_to(d.offset_for(rect, self.sy.max(), *pos));
+                } else {
+                    let area = self.hbar_area(rect);
+                    self.sx.scroll_to(d.offset_for(area, self.sx.max(), *pos));
+                }
+                cx.request_paint();
+                return true;
+            }
+            Event::PointerUp { .. } if self.bar_drag.is_some() => {
+                self.bar_drag = None;
+                return true;
+            }
+            Event::PointerDown {
+                pos,
                 button,
                 modifiers,
                 clicks,
@@ -1158,7 +1228,9 @@ impl Widget for EditorView {
                 if self.preedit.is_some() {
                     return true;
                 }
-                let Some(cmd) = default_binding(k) else {
+                let Some(cmd) = default_binding(k).filter(|c| {
+                    self.builtin_keymap || matches!(c, Command::Type(_) | Command::Newline)
+                }) else {
                     return false;
                 };
                 let handled = self.run(&cmd, cx.clipboard());
@@ -1185,6 +1257,19 @@ impl Widget for EditorView {
                 }
                 cx.request_paint();
                 true
+            }
+            Event::Command { id, arg } => {
+                if self.preedit.is_some() {
+                    return true;
+                }
+                let Some(cmd) = Command::from_id(id, arg.as_deref()) else {
+                    return false;
+                };
+                let handled = self.run(&cmd, cx.clipboard());
+                if handled && matches!(cmd, Command::Move(_, true) | Command::SelectAll) {
+                    self.offer_primary(cx.clipboard());
+                }
+                handled
             }
             Event::A11yAction { action, data, .. } => self.a11y_action(*action, data.as_ref()),
             _ => false,
@@ -1226,12 +1311,7 @@ impl Widget for EditorView {
         let r = cx.rect();
         let hover = cx.is_hovered();
         paint_scrollbar(cx, r, self.sy.offset(), self.sy.max(), hover);
-        let text_area = Rect::new(
-            r.x + self.m.text_x,
-            r.y,
-            (r.w - self.m.text_x - SCROLLBAR_W).max(0.0),
-            r.h,
-        );
+        let text_area = self.hbar_area(r);
         paint_hscrollbar(cx, text_area, self.sx.offset(), self.sx.max(), hover);
     }
 
