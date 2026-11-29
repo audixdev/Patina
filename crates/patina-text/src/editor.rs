@@ -108,6 +108,11 @@ impl Editor {
         self.buffer.take_line_edits()
     }
 
+    /// Byte edits since the last call (see [`Buffer::take_text_edits`]).
+    pub fn take_text_edits(&mut self) -> crate::TextEdits {
+        self.buffer.take_text_edits()
+    }
+
     /// Incremented on every content change.
     pub fn revision(&self) -> u64 {
         self.revision

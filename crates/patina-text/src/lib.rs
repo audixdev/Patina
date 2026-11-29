@@ -21,7 +21,7 @@ mod line_ending;
 pub mod motion;
 mod selection;
 
-pub use buffer::{Buffer, LineEdit, LineEdits};
+pub use buffer::{Buffer, BytePoint, LineEdit, LineEdits, TextEdit, TextEdits};
 pub use change::{Assoc, Change, ChangeSet};
 pub use editor::{Editor, IndentStyle, Motion};
 pub use history::{EditKind, History};

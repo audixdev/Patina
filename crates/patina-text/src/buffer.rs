@@ -35,10 +35,44 @@ pub enum LineEdits {
     All,
 }
 
+/// A position as (line, byte column): what tree-sitter calls a `Point`.
+/// Lines are ropey's lines (LF, CR, CRLF and the Unicode separators).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BytePoint {
+    pub row: usize,
+    pub column: usize,
+}
+
+/// One primitive edit in byte offsets: bytes `start..old_end` were replaced
+/// by `start..new_end`. The same shape as tree-sitter's `InputEdit`, so
+/// syntax trees can follow edits without reparsing from scratch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    pub start_byte: usize,
+    pub old_end_byte: usize,
+    pub new_end_byte: usize,
+    pub start: BytePoint,
+    pub old_end: BytePoint,
+    pub new_end: BytePoint,
+}
+
+/// Byte edits recorded since the last [`Buffer::take_text_edits`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TextEdits {
+    #[default]
+    None,
+    /// In order; each one's offsets refer to the text after the previous
+    /// ones.
+    Some(Vec<TextEdit>),
+    /// Too many to list: treat the whole text as new.
+    All,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Buffer {
     rope: Rope,
     edits: LineEdits,
+    text_edits: TextEdits,
 }
 
 impl Buffer {
@@ -51,6 +85,7 @@ impl Buffer {
         Self {
             rope: Rope::from_str(text),
             edits: LineEdits::None,
+            text_edits: TextEdits::None,
         }
     }
 
@@ -60,6 +95,7 @@ impl Buffer {
         Ok(Self {
             rope: Rope::from_reader(reader)?,
             edits: LineEdits::None,
+            text_edits: TextEdits::None,
         })
     }
 
@@ -67,6 +103,7 @@ impl Buffer {
         Self {
             rope: b.finish(),
             edits: LineEdits::None,
+            text_edits: TextEdits::None,
         }
     }
 
@@ -95,8 +132,20 @@ impl Buffer {
             return;
         }
         let before = self.edit_span(char_idx..char_idx);
+        let start_byte = self.rope.char_to_byte(char_idx);
+        let start = self.byte_point(start_byte);
         self.rope.insert(char_idx, text);
         self.log_edit(before);
+        let new_end_byte = start_byte + text.len();
+        let new_end = self.byte_point(new_end_byte);
+        self.log_text_edit(TextEdit {
+            start_byte,
+            old_end_byte: start_byte,
+            new_end_byte,
+            start,
+            old_end: start,
+            new_end,
+        });
     }
 
     pub fn remove(&mut self, range: Range<usize>) {
@@ -104,8 +153,20 @@ impl Buffer {
             return;
         }
         let before = self.edit_span(range.clone());
+        let start_byte = self.rope.char_to_byte(range.start);
+        let old_end_byte = self.rope.char_to_byte(range.end);
+        let start = self.byte_point(start_byte);
+        let old_end = self.byte_point(old_end_byte);
         self.rope.remove(range);
         self.log_edit(before);
+        self.log_text_edit(TextEdit {
+            start_byte,
+            old_end_byte,
+            new_end_byte: start_byte,
+            start,
+            old_end,
+            new_end: start,
+        });
     }
 
     /// The lines an edit of `range` affects, before it happens: `(first,
@@ -135,6 +196,29 @@ impl Buffer {
     /// Returns and clears the edits recorded since the last call.
     pub fn take_line_edits(&mut self) -> LineEdits {
         std::mem::take(&mut self.edits)
+    }
+
+    fn log_text_edit(&mut self, e: TextEdit) {
+        match &mut self.text_edits {
+            TextEdits::All => {}
+            TextEdits::None => self.text_edits = TextEdits::Some(vec![e]),
+            TextEdits::Some(v) if v.len() >= MAX_LINE_EDITS => self.text_edits = TextEdits::All,
+            TextEdits::Some(v) => v.push(e),
+        }
+    }
+
+    /// Returns and clears the byte edits recorded since the last call.
+    pub fn take_text_edits(&mut self) -> TextEdits {
+        std::mem::take(&mut self.text_edits)
+    }
+
+    /// (line, byte column) of a byte offset.
+    pub fn byte_point(&self, byte: usize) -> BytePoint {
+        let row = self.rope.byte_to_line(byte);
+        BytePoint {
+            row,
+            column: byte - self.rope.line_to_byte(row),
+        }
     }
 
     pub fn char_to_line(&self, char_idx: usize) -> usize {
@@ -416,6 +500,48 @@ mod tests {
             }
             assert_eq!(b.take_line_edits(), LineEdits::None);
         }
+    }
+
+    #[test]
+    fn text_edits_replay() {
+        // Splicing each logged edit's new bytes into the old text must give
+        // the new text, and the points must match the byte offsets.
+        let mut b = Buffer::from_str("fn main() {\n    é\r\n}\n");
+        let mut shadow = b.rope().to_string().into_bytes();
+        let steps: [(Option<&str>, usize, usize); 5] = [
+            (Some("x\ny"), 3, 3),
+            (None, 0, 2),
+            (Some("end"), usize::MAX, 0),
+            (None, 5, 9),
+            (Some("ü"), 1, 1),
+        ];
+        for (i, (ins, a, z)) in steps.into_iter().enumerate() {
+            let old_points: Vec<BytePoint> = (0..=shadow.len())
+                .filter(|&x| b.rope().try_byte_to_char(x).is_ok())
+                .map(|x| b.byte_point(x))
+                .collect();
+            match ins {
+                Some(t) => b.insert(if a == usize::MAX { b.len_chars() } else { a }, t),
+                None => b.remove(a..z),
+            }
+            let TextEdits::Some(log) = b.take_text_edits() else {
+                panic!("step {i}: edit logged")
+            };
+            assert_eq!(log.len(), 1);
+            let e = log[0];
+            assert!(old_points.contains(&e.old_end));
+            let new: Vec<u8> = b
+                .rope()
+                .bytes()
+                .skip(e.start_byte)
+                .take(e.new_end_byte - e.start_byte)
+                .collect();
+            shadow.splice(e.start_byte..e.old_end_byte, new);
+            assert_eq!(shadow, b.rope().to_string().into_bytes(), "step {i}");
+            assert_eq!(b.byte_point(e.new_end_byte), e.new_end);
+            assert_eq!(b.byte_point(e.start_byte), e.start);
+        }
+        assert_eq!(b.take_text_edits(), TextEdits::None);
     }
 
     #[test]
