@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -10 350 108" width="350" height="108">
+  <title>patina</title>
+  <g fill="none" stroke="#D9D3C4" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 20V80"/><circle cx="28" cy="40" r="20"/>
+    <circle cx="92" cy="40" r="20"/><path d="M112 20V60"/>
+    <path d="M150 2V48Q150 60 164 60H170M140 22H168"/>
+    <path d="M198 20V60"/>
+    <path d="M224 20V60M224 40Q224 20 244 20Q260 20 260 40V60"/>
+    <circle cx="300" cy="40" r="20"/><path d="M320 20V60"/>
+  </g>
+  <circle cx="198" cy="3" r="6" fill="#D39A5E"/>
+</svg>

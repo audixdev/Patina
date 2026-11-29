@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Patina app icon, small sizes (16-32 px)</title>
+  <rect width="512" height="512" rx="104" fill="#151817"/>
+  <g transform="translate(36 0)">
+    <rect x="150" y="104" width="52" height="304" fill="#D9D3C4"/>
+    <g fill="none" stroke-width="36">
+      <path d="M202 122 A92 92 0 0 1 202 306" stroke="#D39A5E"/>
+      <path d="M202 176 A38 38 0 0 1 202 252" stroke="#5FC4A8"/>
+    </g>
+  </g>
+</svg>

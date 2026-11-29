@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Patina app icon</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1B1F1E"/>
+      <stop offset="1" stop-color="#0F1211"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#tile)"/>
+  <rect x="2" y="2" width="508" height="508" rx="110" fill="none" stroke="#FFFFFF" stroke-opacity=".06" stroke-width="4"/>
+  <g transform="translate(40 0)">
+    <!-- caret stem: the I-beam of a text cursor, which is also the stem of the P -->
+    <rect x="164" y="130" width="36" height="262" fill="#D9D3C4"/>
+    <rect x="140" y="112" width="84" height="16" rx="8" fill="#D9D3C4"/>
+    <rect x="140" y="394" width="84" height="16" rx="8" fill="#D9D3C4"/>
+    <!-- bowl: oxidation strata, copper outside, verdigris within -->
+    <g fill="none" stroke-width="18">
+      <path d="M200 130 A84 84 0 0 1 200 298" stroke="#D39A5E"/>
+      <path d="M200 156 A58 58 0 0 1 200 272" stroke="#5FC4A8"/>
+      <path d="M200 182 A32 32 0 0 1 200 246" stroke="#B9E3D4"/>
+    </g>
+  </g>
+</svg>

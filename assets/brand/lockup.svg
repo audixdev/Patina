@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 150" width="520" height="150">
+  <title>Patina</title>
+  <g transform="translate(-36 -30) scale(.4)">
+    <rect x="164" y="130" width="36" height="262" fill="#D9D3C4"/>
+    <rect x="140" y="112" width="84" height="16" rx="8" fill="#D9D3C4"/>
+    <rect x="140" y="394" width="84" height="16" rx="8" fill="#D9D3C4"/>
+    <g fill="none" stroke-width="18">
+      <path d="M200 130 A84 84 0 0 1 200 298" stroke="#D39A5E"/>
+      <path d="M200 156 A58 58 0 0 1 200 272" stroke="#5FC4A8"/>
+      <path d="M200 182 A32 32 0 0 1 200 246" stroke="#B9E3D4"/>
+    </g>
+  </g>
+  <g transform="translate(112 24) scale(1.1)">
+    <g fill="none" stroke="#D9D3C4" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M8 20V80"/><circle cx="28" cy="40" r="20"/>
+      <circle cx="92" cy="40" r="20"/><path d="M112 20V60"/>
+      <path d="M150 2V48Q150 60 164 60H170M140 22H168"/>
+      <path d="M198 20V60"/>
+      <path d="M224 20V60M224 40Q224 20 244 20Q260 20 260 40V60"/>
+      <circle cx="300" cy="40" r="20"/><path d="M320 20V60"/>
+    </g>
+    <circle cx="198" cy="3" r="6" fill="#D39A5E"/>
+  </g>
+</svg>

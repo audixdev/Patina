@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="120 100 190 320" width="190" height="320">
+  <title>Patina symbol for light backgrounds</title>
+  <rect x="164" y="130" width="36" height="262" fill="#232D29"/>
+  <rect x="140" y="112" width="84" height="16" rx="8" fill="#232D29"/>
+  <rect x="140" y="394" width="84" height="16" rx="8" fill="#232D29"/>
+  <g fill="none" stroke-width="18">
+    <path d="M200 130 A84 84 0 0 1 200 298" stroke="#A85F22"/>
+    <path d="M200 156 A58 58 0 0 1 200 272" stroke="#1D7562"/>
+    <path d="M200 182 A32 32 0 0 1 200 246" stroke="#5FAF98"/>
+  </g>
+</svg>
