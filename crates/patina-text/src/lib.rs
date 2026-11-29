@@ -6,6 +6,7 @@
 //! * [`Selections`]: a normalised multi-selection with a primary.
 //! * [`History`]: the undo tree.
 //! * [`Editor`]: buffer + selections + history with the editing commands.
+//! * [`find`]: find and replace (literal or regex).
 //! * [`io`]: loading and saving files (encodings, line endings, atomic save).
 //!
 //! Positions are char indices throughout.
@@ -13,6 +14,7 @@
 mod buffer;
 mod change;
 mod editor;
+pub mod find;
 mod history;
 pub mod io;
 mod line_ending;

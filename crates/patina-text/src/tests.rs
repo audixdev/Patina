@@ -430,3 +430,41 @@ fn column_select_visual_past_line_ends() {
     assert_eq!(r, vec![4..6, 9..9, 14..16]);
     assert_eq!(e.selections().primary_index(), 2);
 }
+
+#[test]
+fn next_occurrence_commands() {
+    let mut e = Editor::new(Buffer::from_str("foo bar foo food Foo foo"));
+    e.set_caret(1);
+    // First Ctrl+D selects the word, then whole-word, case-sensitive matches.
+    assert!(e.add_next_occurrence());
+    assert_eq!(e.selected_text(), "foo");
+    assert!(e.add_next_occurrence());
+    assert!(e.add_next_occurrence());
+    let r: Vec<_> = e.selections().iter().map(|s| s.range()).collect();
+    assert_eq!(r, [0..3, 8..11, 21..24]);
+    assert_eq!(e.primary().range(), 21..24);
+    // Wrapping onto an already selected match stops.
+    assert!(!e.add_next_occurrence());
+    // Move the primary instead of adding.
+    e.set_selections(Selections::single(Selection::new(0, 3)));
+    assert!(e.move_to_next_occurrence());
+    let r: Vec<_> = e.selections().iter().map(|s| s.range()).collect();
+    assert_eq!(r, vec![8..11; 1]);
+    // Select all occurrences of a non-word selection (case-insensitive).
+    e.set_selections(Selections::single(Selection::new(0, 2)));
+    assert!(e.select_all_occurrences());
+    assert_eq!(e.selections().len(), 5);
+}
+
+#[test]
+fn edit_maps_selections_and_undoes() {
+    let mut e = Editor::new(Buffer::from_str("aXbXc"));
+    e.set_caret(5);
+    e.edit(vec![Change::new(1..2, "--"), Change::new(3..4, "--")]);
+    assert_eq!(e.buffer().rope().to_string(), "a--b--c");
+    assert_eq!(e.primary().head, 7);
+    e.undo();
+    assert_eq!(e.buffer().rope().to_string(), "aXbXc");
+    e.replace_range_select(0..1, "ZZ");
+    assert_eq!(e.selected_text(), "ZZ");
+}

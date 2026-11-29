@@ -208,6 +208,122 @@ impl Editor {
         self.set_selections(Selections::single(Selection::new(r.start, r.end)));
     }
 
+    /// The query for "next occurrence" commands: the primary selection's
+    /// text; whole-word and case-sensitive if it is exactly one word (as
+    /// after Ctrl+D on a caret). `None` for an empty selection.
+    fn occurrence_query(&self) -> Option<crate::find::FindQuery> {
+        let p = self.primary();
+        if p.is_empty() {
+            return None;
+        }
+        let text = self.buffer.slice_to_string(p.range());
+        let word = motion::word_range_at(&self.buffer, p.start()) == p.range()
+            && text.chars().all(|c| c.is_alphanumeric() || c == '_');
+        Some(crate::find::FindQuery {
+            pattern: text,
+            regex: false,
+            case_sensitive: word,
+            whole_word: word,
+        })
+    }
+
+    /// Selects the word at the primary caret if nothing is selected.
+    /// Returns true if it did (the command is then done).
+    fn select_word_if_empty(&mut self) -> bool {
+        if self.selections.len() != 1 || !self.primary().is_empty() {
+            return false;
+        }
+        let r = motion::word_range_at(&self.buffer, self.primary().head);
+        if r.is_empty()
+            || !self
+                .buffer
+                .slice_to_string(r.clone())
+                .chars()
+                .any(|c| c.is_alphanumeric() || c == '_')
+        {
+            return true;
+        }
+        self.set_selections(Selections::single(Selection::new(r.start, r.end)));
+        true
+    }
+
+    /// The next match of the primary selection's text after it (wrapping),
+    /// if not selected already.
+    fn next_occurrence(&self) -> Option<Selection> {
+        let q = self.occurrence_query()?;
+        let re = q.build().ok()?;
+        let p = self.primary();
+        let r = crate::find::find_next(&self.buffer, &q, &re, p.end(), true)?;
+        let sel = Selection::new(r.start, r.end);
+        (!self.selections.iter().any(|s| s.range() == r)).then_some(sel)
+    }
+
+    /// Ctrl+D (`editor.action.addSelectionToNextFindMatch`): selects the
+    /// word at the caret, then adds the next occurrence as a selection.
+    pub fn add_next_occurrence(&mut self) -> bool {
+        if self.select_word_if_empty() {
+            return true;
+        }
+        let Some(sel) = self.next_occurrence() else {
+            return false;
+        };
+        let mut s = self.selections.clone();
+        s.push(sel);
+        self.set_selections(s);
+        true
+    }
+
+    /// Ctrl+K Ctrl+D (`editor.action.moveSelectionToNextFindMatch`):
+    /// moves the primary selection to the next occurrence.
+    pub fn move_to_next_occurrence(&mut self) -> bool {
+        if self.select_word_if_empty() {
+            return true;
+        }
+        let Some(sel) = self.next_occurrence() else {
+            return false;
+        };
+        let mut v: Vec<Selection> = self.selections.iter().copied().collect();
+        v[self.selections.primary_index()] = sel;
+        let n = self.selections.primary_index();
+        self.set_selections(Selections::new(v, n));
+        true
+    }
+
+    /// Ctrl+Shift+L (`editor.action.selectHighlights`): selects every
+    /// occurrence of the primary selection (or of the word at the caret).
+    pub fn select_all_occurrences(&mut self) -> bool {
+        if self.selections.len() == 1 && self.primary().is_empty() {
+            self.select_word_if_empty();
+            if self.primary().is_empty() {
+                return false;
+            }
+        }
+        let Some(q) = self.occurrence_query() else {
+            return false;
+        };
+        let Ok(re) = q.build() else {
+            return false;
+        };
+        let (all, _) = crate::find::find_all(&self.buffer, &q, &re, usize::MAX);
+        self.select_ranges(&all)
+    }
+
+    /// Selects `ranges` (char ranges, sorted); the one at or after the
+    /// primary caret becomes primary. False if `ranges` is empty.
+    pub fn select_ranges(&mut self, ranges: &[std::ops::Range<usize>]) -> bool {
+        if ranges.is_empty() {
+            return false;
+        }
+        let head = self.primary().start();
+        let primary = ranges.iter().position(|r| r.start >= head).unwrap_or(0);
+        let sels = ranges
+            .iter()
+            .map(|r| Selection::new(r.start, r.end))
+            .collect();
+        self.set_selections(Selections::new(sels, primary));
+        true
+    }
+
     /// Triple-click: the whole line including its terminator.
     pub fn select_line(&mut self, line: usize) {
         let line = line.min(self.buffer.len_lines() - 1);
@@ -819,6 +935,23 @@ impl Editor {
                 .collect();
             Selections::new(carets, 0)
         });
+    }
+
+    /// Applies `changes` (char ranges in the current text) as one undoable
+    /// edit, mapping the selections through it (replace, replace all).
+    pub fn edit(&mut self, changes: Vec<Change>) {
+        self.apply(changes, EditKind::Other, |cs, before, _| before.map(cs));
+    }
+
+    /// Replaces `range` and selects the new text (find widget "Replace").
+    pub fn replace_range_select(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let start = range.start;
+        let n = text.chars().count();
+        self.apply(
+            vec![Change::new(range, text)],
+            EditKind::Other,
+            move |_, _, _| Selections::single(Selection::new(start, start + n)),
+        );
     }
 
     // ----- history ---------------------------------------------------------
