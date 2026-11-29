@@ -116,7 +116,7 @@ impl HostProcess {
         let (tx, rx) = mpsc::channel();
         self.pending.lock().expect("pending lock").insert(id, tx);
         let msg = Message::Request {
-            id,
+            id: id.into(),
             method: method.into(),
             params,
         };
@@ -180,7 +180,10 @@ fn reader_loop(
         };
         match msg {
             Message::Response { id, result } => {
-                if let Some(tx) = pending.lock().expect("pending lock").remove(&id) {
+                if let Some(tx) = id
+                    .as_num()
+                    .and_then(|id| pending.lock().expect("pending lock").remove(&id))
+                {
                     let _ = tx.send(result);
                 }
             }
