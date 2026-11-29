@@ -10,6 +10,15 @@ publish.workspace = true
 
 [dependencies]
 patina-rpc.workspace = true
+patina-text.workspace = true
+ropey.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+lsp-types.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

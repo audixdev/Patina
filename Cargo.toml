@@ -72,6 +72,8 @@ tree-sitter-c = "0.24"
 tree-sitter-go = "0.25"
 tree-sitter-yaml = "0.7"
 tree-sitter-bash = "0.25"
+# LSP message types: MIT.
+lsp-types = "0.97"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
