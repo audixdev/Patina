@@ -362,10 +362,35 @@ startup) come first.
   snippet variables (`$TM_FILENAME`: their default)
 
 #### M9: Integrated terminal (`patina-terminal`)
-- [ ] `alacritty_terminal` (Apache-2.0) for VT parsing and grid state,
-      `portable-pty` (MIT) for the PTY; rendering through `patina-ui`
-- [ ] Panel integration: multiple terminals, the user's shell, cwd =
-      workspace, copy/paste, scrollback, selection, links (open file:line)
+- [x] `alacritty_terminal` 0.26 (Apache-2.0) for VT parsing, grid state,
+      scrollback, selection **and the PTY** (its `tty` module; `portable-pty`
+      was not needed: one fewer dependency tree, same licenses);
+      rendering through `patina-ui` (`TerminalView`: rows as colored text
+      runs split after wide characters, merged background runs,
+      underline/strike lines, cursor shapes, theme ANSI palette with
+      bold-as-bright, dim, inverse, 256 colors and truecolor; answers
+      OSC 4/10/11 color queries)
+- [x] Panel integration: multiple terminals (tab bar), the user's shell
+      or `terminal.integrated.profiles.<os>` + `defaultProfile`, cwd =
+      workspace (`terminal.integrated.cwd`), `env.<os>`, `scrollback`,
+      `fontSize`; copy/paste (Ctrl+Shift+C/V, bracketed paste, primary
+      selection on Linux), scrollback (wheel, Shift+PageUp/PageDown,
+      Ctrl+Shift+Up/Down, Ctrl+Home/End), selection (drag, double/triple
+      click, Alt for block, Shift to extend), links (Ctrl+click
+      `path:line:col` and URLs), mouse reporting (X10/SGR), alternate
+      scroll, focus reporting, OSC 52 copy, titles; Ctrl+` / Ctrl+Shift+`;
+      Kill, Clear, Select All, Focus Next/Previous, Run Selected Text,
+      Send Sequence. Keys go to the shell unless their command is in the
+      skip list (`terminal.integrated.commandsToSkipShell`)
+- [x] Measurements: `docs/perf.md` "M9" (startup with a terminal, idle,
+      paging a full terminal screen, parse and row building)
+- Left for later: terminal find (Ctrl+F), split terminals, persistent
+  sessions/reconnect, shell integration (command decorations, cwd
+  detection via OSC 7), kitty keyboard protocol, IME pre-edit drawn in
+  the terminal (commits work), cursor blinking, a bell, `copyOnSelection`,
+  right-click menu, links that wrap across lines, the accessibility value
+  following output live (it updates on layout), Windows (ConPTY is in
+  alacritty_terminal but untested)
 
 #### M10: Hardening and the exit review
 - [ ] Every budget re-measured on reference machine A with the startup

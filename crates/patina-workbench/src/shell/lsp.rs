@@ -1456,7 +1456,7 @@ impl Shell {
         self.send(server, id, Request::Definition { path, byte });
     }
 
-    fn lsp_reveal(&mut self, ui: &mut Ui, loc: patina_lsp::Location, more: usize) {
+    pub(super) fn lsp_reveal(&mut self, ui: &mut Ui, loc: patina_lsp::Location, more: usize) {
         let g = self.active_group;
         self.open_path(ui, g, loc.path.clone(), true);
         let Some(i) = self.find_path(g, &loc.path) else {

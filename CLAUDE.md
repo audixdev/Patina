@@ -103,6 +103,14 @@ Known pitfalls:
   downloaded (D4): found on `PATH` or set in `patina.lsp.servers`.
   Tests and benches that open source files pass `no_lsp` / `--no-lsp`
   unless they are about LSP (rust-analyzer is on `PATH` in `nix-shell`).
+- Terminal (`patina-terminal`): `alacritty_terminal` owns the PTY and
+  parses on its own I/O thread under a fair mutex; the UI locks the grid
+  only to paint. Wakeups are coalesced (one outstanding until the view
+  paints). Keys in a focused terminal go to the shell unless their
+  command is in the skip list (`crates/patina-workbench/src/shell/
+  terminal.rs`, `terminal.integrated.commandsToSkipShell`). The PTY is
+  dropped (SIGHUP + wait) on a join thread, never on the UI thread.
+  Tests spawn `sh` with a fixed `PS1`.
 
 Repository layout:
 - `crates/` — Rust workspace crates. Dependency direction (see
@@ -116,7 +124,8 @@ Repository layout:
   `THIRD_PARTY_NOTICES`; `brand/`: our logo, icon and wordmark, see
   `docs/brand.md`).
 - `scripts/` — `bench-startup.sh` (the external startup timer used for every
-  startup number in `docs/perf.md`).
+  startup number in `docs/perf.md`), `measure-idle.sh` (idle CPU and
+  memory).
 - `exthost/` — Node extension host (plain JS, no build step yet).
 - `spikes/` — throwaway Phase 0 experiments; not shipped.
 - `docs/` — ADRs, roadmap, perf, compat, design notes, manual test matrix
@@ -187,6 +196,8 @@ nix-shell --run "cargo bench -p patina-workspace"      # Quick Open matcher (100
 nix-shell --run "cargo bench -p patina-text --bench find"        # in-buffer find
 nix-shell --run "cargo bench -p patina-syntax --bench highlight" # parse/highlight, 10k-line Rust
 nix-shell --run "cargo bench -p patina-ui --bench shaping"       # plain vs colored line shaping
+nix-shell --run "cargo bench -p patina-terminal"                # terminal parse + row building
+nix-shell --run "target/release/patina --bench-terminal-scroll 500 ."  # full terminal screen per frame
 nix-shell --run "cargo run -p patina-lsp --example lsp-probe -- FILE rust NEEDLE"  # a real server's latency
 nix-shell --run "PATINA_LSP_BENCH=crate/src/main.rs cargo test --release -p patina-workbench lsp_keystroke_cost -- --ignored --nocapture"
 nix-shell --run "cargo run -p ui-spike --release"      # Phase 0 UI spike

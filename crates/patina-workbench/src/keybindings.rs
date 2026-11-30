@@ -504,6 +504,49 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
         "workbench.action.gotoSymbol",
         "editorIsOpen",
     ),
+    // --- terminal
+    ("ctrl+`", "workbench.action.terminal.toggleTerminal", ""),
+    ("ctrl+shift+`", "workbench.action.terminal.new", ""),
+    (
+        "ctrl+shift+c",
+        "workbench.action.terminal.copySelection",
+        "terminalFocus && terminalTextSelected",
+    ),
+    (
+        "ctrl+shift+v",
+        "workbench.action.terminal.paste",
+        "terminalFocus",
+    ),
+    (
+        "ctrl+shift+up",
+        "workbench.action.terminal.scrollUp",
+        "terminalFocus",
+    ),
+    (
+        "ctrl+shift+down",
+        "workbench.action.terminal.scrollDown",
+        "terminalFocus",
+    ),
+    (
+        "shift+pageup",
+        "workbench.action.terminal.scrollUpPage",
+        "terminalFocus",
+    ),
+    (
+        "shift+pagedown",
+        "workbench.action.terminal.scrollDownPage",
+        "terminalFocus",
+    ),
+    (
+        "ctrl+home",
+        "workbench.action.terminal.scrollToTop",
+        "terminalFocus",
+    ),
+    (
+        "ctrl+end",
+        "workbench.action.terminal.scrollToBottom",
+        "terminalFocus",
+    ),
 ];
 
 #[cfg(test)]

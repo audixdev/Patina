@@ -1,6 +1,136 @@
 # Handoff: project state for the next session
 
-## Latest session summary (2026-11-29, M8: language servers)
+## Latest session summary (2026-11-30, M9: integrated terminal)
+
+**M9 is implemented and measured in the GUI** (the desktop was unlocked
+this time; someone was using it, so some numbers are noisy). All
+uncommitted, on top of `bae7820` (M8 is committed). fmt, clippy
+`-D warnings`, `cargo test --workspace` (`PROPTEST_CASES=4096`) and
+`cargo deny check` pass. The terminal was exercised end to end
+headlessly (real `sh` on a PTY through the workbench) and by the GUI
+bench; I did not look at it on screen.
+
+### Done
+- **`patina-terminal`** (was empty): `Session` (shell on a PTY via
+  `alacritty_terminal`'s `tty` + `EventLoop`; coalesced wakeups; exit
+  codes; OSC 52 copy; titles; answers OSC 4/10/11 color queries and
+  size requests; the PTY is dropped on a join thread), `TerminalView`
+  (rows as colored runs split after wide chars, merged backgrounds,
+  underline/strike, cursor shapes, bold-as-bright, dim, inverse,
+  256/truecolor; keys, IME commits, paste with brackets, mouse selection
+  incl. word/line/block and Shift-extend, primary selection, X10/SGR
+  mouse reporting, alternate scroll, focus reporting, wheel scrollback,
+  thin scrollbar, Ctrl+hover/click links, exit note), `input` (xterm key
+  encodings incl. DECCKM and modifier parameters, Ctrl on non-Latin
+  layouts via the physical key), `links` (URLs and `path:line:col`,
+  `path(line,col)`). Criterion bench `emulate`.
+- **Theme:** `Theme::terminal` (`TerminalColors`: 16 ANSI, fg, bg,
+  selection, cursor). Own Verdigris palettes (AA-tested); VS Code import
+  maps `terminal.*` keys.
+- **Workbench** (`shell/terminal.rs`): Terminal panel view with a tab bar,
+  terminals spawned when the view is shown, `workbench.action.terminal.*`
+  commands (toggle Ctrl+`, new Ctrl+Shift+`, focus, kill, kill all,
+  focus next/previous, copy Ctrl+Shift+C, paste Ctrl+Shift+V, select all,
+  clear, scroll line/page/top/bottom, run selected text, send sequence),
+  `terminalFocus` / `terminalTextSelected` / `terminalIsOpen` /
+  `terminalCount` contexts, keys to the shell unless the command skips
+  it, links open files at line:col (relative to the shell's current
+  directory via `/proc`, then the workspace) or the browser. Settings:
+  `terminal.integrated.{profiles,defaultProfile,env}.<os>`, `cwd`,
+  `scrollback`, `fontSize`, `commandsToSkipShell`,
+  `sendKeybindingsToShell`, `allowChords`.
+- **Startup fix:** `FontInit` also warms bold monospace (a bold shell
+  prompt cost the first frame ~9 ms).
+- **Bench:** `patina --bench-terminal-scroll N`. **Script:**
+  `scripts/measure-idle.sh`.
+- **Test fixes:** the workbench test pump now waits for every folder
+  being read, not only the root (`explorer_expands_and_opens` was racy
+  under load — exposed by the terminal tests, not caused by them);
+  `search_ranks_and_remembers` accepts the top 3 for `tsb` ("Terminal:
+  Scroll to Bottom" is a fair acronym match).
+- Docs: `docs/perf.md` "M9", roadmap M9, manual-test rows "Integrated
+  terminal (M9)", design notes "Integrated terminal (M9)", CLAUDE.md
+  (pitfall, commands, scripts).
+
+### Measurements (machine A; `docs/perf.md` "M9")
+- Keystroke → GPU done, 10k-line Rust file: p99 **3.3–3.6 ms** without
+  LSP, **5.5–5.8 ms with rust-analyzer** (met for our share; the first
+  end-to-end confirmation since M6, so M7 and M8 are covered too).
+- Startup: 112 ms p50 with a panel, 115 ms with a terminal spawned before
+  the first frame (interleaved, n=20; met). Today's baseline is slower
+  than M6's 84 ms on the same machine (load from the desktop session;
+  Mesa 26.1.8) — worth re-checking on a quiet machine in M10.
+- Idle: RSS 132 MiB without, 134 MiB with a terminal (met); 0 CPU ticks
+  in 10 s with and without a terminal (one run with the pointer moving
+  over the window gave 3 ticks, all from input).
+- Paging a full terminal screen per frame: 2.8 ms p50 / 6.3 ms p99 to
+  GPU done. Parsing SGR-heavy output 25 MiB/s; building a 200×50 screen
+  235 µs.
+
+### Assumptions made (proposed defaults taken)
+- **No `portable-pty`:** `alacritty_terminal` already contains the PTY
+  (`tty`, with `rustix-openpty`, `signal-hook`; all MIT/Apache) and its
+  I/O loop; adding `portable-pty` would only duplicate it. Roadmap text
+  updated. `cargo deny` passes (no new duplicate-version warnings beyond
+  the existing ones).
+- A shell that exits with 0 (or a signal) closes its terminal; a non-zero
+  exit keeps the output with a note until a key. Killing the last
+  terminal hides the panel.
+- Keys in a focused terminal go to the shell unless their command is in
+  a skip list modelled on VS Code's (palette, Quick Open, panel/side bar
+  toggles, focus groups, settings, quit, all `workbench.action.terminal.*`).
+  This keeps VS Code's behaviour that Ctrl+P / Ctrl+E / Ctrl+B open Quick
+  Open / toggle the side bar inside the terminal.
+- **Chords are off inside a terminal** (`terminal.integrated.allowChords`
+  defaults to false here; VS Code's default is true) so Ctrl+K reaches
+  the shell (kill-line).
+- `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=patina`.
+  Scrollback default 1000 (VS Code's). Bold text in bright colors for the
+  first 8 colors (VS Code's default). No cursor blinking, no bell.
+- OSC 52: applications may write the clipboard, never read it.
+- Ctrl+click on a URL runs `xdg-open` (user-initiated; no network from
+  Patina itself).
+- On Linux, a finished mouse selection goes to the primary selection;
+  middle click pastes it (as the editor does).
+- Terminals are not restored after a restart (the layout still remembers
+  that the Terminal view was open, and a fresh shell starts there).
+- The shell spawns synchronously on the UI thread (1.2–2.3 ms); not moved
+  to a thread.
+
+### Questions for you
+1. Please look at the terminal (rows "Integrated terminal (M9)" in
+   `docs/manual-tests.md`), especially colors in both themes, `htop` /
+   `vim`, IME, and the keys that should reach the shell. M4–M8 manual
+   rows are still open too.
+2. Chords off in the terminal (Ctrl+K to the shell): keep, or follow VS
+   Code (on)?
+3. Ctrl+P / Ctrl+E / Ctrl+B are taken by the workbench in the terminal
+   (as in VS Code), which costs bash/emacs users history and cursor keys.
+   Keep VS Code's behaviour, or send them to the shell by default?
+4. Still open from M8/M7: icons for Problems/completion kinds,
+   `workspace/applyEdit` timing, VS Code built-in themes import,
+   optional grammars.
+
+### Suggested commit split
+1. `patina-theme: terminal ANSI palettes and VS Code terminal colors`:
+   `crates/patina-theme/`.
+2. `patina-ui: warm bold monospace on the font thread`:
+   `crates/patina-ui/src/text.rs`.
+3. `patina-terminal: PTY sessions, emulation, terminal view, links`:
+   `crates/patina-terminal/`, root `Cargo.toml`, `Cargo.lock`.
+4. `Integrated terminal in the workbench (M9)`: `crates/patina-workbench/`,
+   `crates/patina-app/`, `scripts/measure-idle.sh`, `CLAUDE.md`, `docs/`.
+   (The test-harness fix in `shell_tests.rs`/`explorer.rs` could be its
+   own commit, `patina-workbench: test pump waits for every folder load`,
+   but it shares `shell_tests.rs` with the terminal tests.)
+
+Commit 3 needs 1; 4 needs 3. Each builds in this order.
+
+Next: the M9 manual rows, then M10 (hardening and the exit review).
+
+---
+
+## Previous session summary (2026-11-29, M8: language servers)
 
 **M8 is implemented; GUI benches and manual checks were not run** (the
 desktop session was locked: `patina --bench-type` got no frames). All
@@ -144,7 +274,7 @@ Next: the manual rows and GUI benches above, then M9 (terminal).
 
 ---
 
-## Previous session summary (2026-11-29, M7: syntax and themes)
+## Earlier session summary (2026-11-29, M7: syntax and themes)
 
 **M7 is implemented (ADR 0004 accepted); the GUI benches
 and manual checks were not run.** All uncommitted, on top of `74bf467`
@@ -596,12 +726,12 @@ Updated 2026-11-28, after milestone M3. Read this first, then `CLAUDE.md`
 (the rules), then `docs/roadmap.md` (the detailed task list). Update this
 file when it goes stale.
 
-## Where we are: M1–M8 are done (M4–M8 manual checks pending), the work left in Phase 1 is M9–M10
+## Where we are: M1–M9 are done (M4–M9 manual checks pending), the work left in Phase 1 is M10
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0: spikes | UI spike, extension host spike, ADRs 0001/0002 | ✅ Done |
-| 1: usable editor | A native editor good enough to develop Patina in for a day | **M1–M8 done. Next: M9. Remaining: M9–M10** |
+| 1: usable editor | A native editor good enough to develop Patina in for a day | **M1–M9 done. Next: M10 (hardening)** |
 | 2: extension compatibility | `vscode.*` API, Open VSX installs, top-30 extensions, webviews, TextMate grammars | Not started |
 | 3: breadth | DAP UI, git UI, tasks, remote dev, settings UI | Not started |
 

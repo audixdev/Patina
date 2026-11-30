@@ -24,6 +24,9 @@ Development:
                             print keystroke-to-GPU timings and exit
       --bench-scroll <N>    Jump 1.37 pages per frame N times, print frame
                             timings and exit
+      --bench-terminal-scroll <N>
+                            Open a terminal, fill 10,000 colored lines and
+                            page through them N times, print frame timings
       --wrap                Turn on soft wrap (overrides editor.wordWrap)
       --no-lsp              Start no language servers (overrides patina.lsp.enabled)
       --command <CMD>       Run a command after startup (repeatable), e.g.
@@ -55,6 +58,7 @@ pub struct Args {
 pub enum Bench {
     Type,
     Scroll,
+    TerminalScroll,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,17 +110,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, CliErro
                     .ok_or_else(|| CliError("--command needs a command ID".into()))?;
                 out.commands.push(v);
             }
-            "--bench-type" | "--bench-scroll" => {
+            "--bench-type" | "--bench-scroll" | "--bench-terminal-scroll" => {
                 let n = it
                     .next()
                     .and_then(|v| v.into_string().ok())
                     .and_then(|v| v.parse::<usize>().ok())
                     .filter(|&n| n > 0)
                     .ok_or_else(|| CliError(format!("{s} needs a positive count")))?;
-                let kind = if s == "--bench-type" {
-                    Bench::Type
-                } else {
-                    Bench::Scroll
+                let kind = match s {
+                    "--bench-type" => Bench::Type,
+                    "--bench-scroll" => Bench::Scroll,
+                    _ => Bench::TerminalScroll,
                 };
                 out.bench = Some((kind, n));
             }
@@ -182,6 +186,10 @@ mod tests {
         assert_eq!(a.bench, Some((Bench::Type, 50)));
         assert!(a.wrap);
         assert!(p(&["--bench-scroll", "0"]).is_err());
+        let Ok(Parsed::Run(a)) = p(&["--bench-terminal-scroll", "9"]) else {
+            panic!()
+        };
+        assert_eq!(a.bench, Some((Bench::TerminalScroll, 9)));
         assert!(p(&["--bench-scroll"]).is_err());
     }
 

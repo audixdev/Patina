@@ -129,6 +129,23 @@ With rust-analyzer on `PATH` (it is in `nix-shell`), open this repository.
 | `kill` the rust-analyzer process: the status bar says it restarts; diagnostics come back; after 5 kills in 3 minutes it stays stopped until "Language Servers: Restart" | not run |
 | Type quickly in a 10k-line file with completion lists popping up: no stutter, no lag behind the keys | not run (headless: `lsp_keystroke_cost`, see `docs/perf.md` "M8") |
 
+## Integrated terminal (M9)
+
+Open this repository (`PATINA_HOME` set to a scratch directory).
+
+| Case | Result |
+|---|---|
+| Ctrl+` opens the panel's Terminal view with your login shell in the repository folder; Ctrl+` again hides it; Ctrl+Shift+` adds a second terminal and a tab bar | automated (`integrated_terminal`), not looked at |
+| Prompt colors, bold, `ls --color`, `git log --graph --color`, 256-color and truecolor test scripts look right in both Verdigris themes and an imported theme | not run |
+| `htop`, `vim`/`nvim`, `less`: full-screen apps draw, resize with the panel (drag the sash), the mouse works in apps that use it, the wheel scrolls `less` | not run |
+| Scrollback: `seq 5000`, wheel and Shift+PageUp/PageDown scroll back, the thumb shows; typing jumps to the bottom | not run |
+| Select with the mouse (double click: word, triple: line, Alt+drag: block); Ctrl+Shift+C copies; Ctrl+Shift+V pastes (bracketed in bash/zsh: a pasted multi-line command does not run); middle click pastes the selection | partly automated (select all + copy) |
+| `cargo build` with an error: Ctrl+click on `src/main.rs:3:5` opens the file at that spot; Ctrl+click on a URL opens the browser | automated for `path:line:col` |
+| Ctrl+C interrupts `sleep 100`; Ctrl+D exits the shell and closes the terminal; `exit 3` keeps it with a note until a key | automated for `exit`/`exit 7` |
+| Keys that reach the shell: Ctrl+K, Ctrl+W, Ctrl+R, Ctrl+A/E, Alt+B/F, arrows, Home/End, F-keys; Ctrl+P and Ctrl+Shift+P still open Quick Open / the palette | partly automated (Ctrl+K, Ctrl+Shift+P) |
+| IME (fcitx5 / IBus): composing in the terminal commits the text to the shell | not run |
+| `cargo test` in the integrated terminal while editing in another group: typing in the editor stays smooth | not run |
+
 ## Screen reader (M10)
 
 Orca on GNOME and KDE: the editor reads as a multi-line text field; arrow

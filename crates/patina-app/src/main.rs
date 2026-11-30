@@ -94,6 +94,10 @@ fn main() -> ExitCode {
     let report = args.startup_report;
     // Settings, keybindings and the saved layout (small files, read before
     // the window opens so the first frame has the right theme).
+    let mut commands = args.commands.clone();
+    if matches!(args.bench, Some((cli::Bench::TerminalScroll, _))) {
+        commands.push("workbench.action.terminal.focus".into());
+    }
     let shell = Shell::new(ShellConfig {
         folder,
         file,
@@ -103,7 +107,7 @@ fn main() -> ExitCode {
         state_dir: Some(paths.state.clone()),
         // Benchmarks start from the default layout, not the saved one.
         fresh_layout: args.bench.is_some(),
-        commands: args.commands.clone(),
+        commands,
     });
     let mut opts = RunOptions::new(title);
     opts.gpu = gpu;
@@ -141,6 +145,7 @@ fn main() -> ExitCode {
         let kind = match kind {
             cli::Bench::Type => EditorBench::Type,
             cli::Bench::Scroll => EditorBench::Scroll,
+            cli::Bench::TerminalScroll => EditorBench::TerminalScroll,
         };
         opts.bench = Some(shell.bench(kind, n));
         opts.vsync = false;

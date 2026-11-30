@@ -54,6 +54,7 @@ mod language;
 mod lsp;
 mod quick_open;
 mod search_view;
+mod terminal;
 
 #[derive(Clone, Debug, Default)]
 pub struct ShellConfig {
@@ -117,6 +118,11 @@ pub enum ShellMsg {
         results: Vec<(PathBuf, Result<usize, String>)>,
         in_editors: usize,
     },
+    /// A terminal's session reported something (M9).
+    Terminal {
+        key: u64,
+        event: patina_terminal::TermEvent,
+    },
     /// A language server event (M8).
     Lsp(Box<patina_lsp::ServerEvent>),
 }
@@ -137,6 +143,26 @@ pub enum EditorBench {
     /// Jump 1.37 viewports per frame (every visible line is new), back to
     /// the top at the end.
     Scroll,
+    /// Page through 10,000 lines of colored terminal scrollback, one
+    /// screen per frame (needs a focused terminal).
+    TerminalScroll,
+}
+
+/// Colored lines for the terminal benchmark (like `ls --color` and
+/// compiler output).
+fn terminal_bench_text(lines: usize) -> Vec<u8> {
+    let mut s = String::new();
+    for i in 0..lines {
+        let c = 31 + i % 7;
+        s.push_str(&format!(
+            "\x1b[1;{c}m{i:>6}\x1b[0m  \x1b[34msrc/module_{}/file_{i}.rs\x1b[0m:{}:{}  \x1b[2mwarning: unused variable `value_{i}`\x1b[0m \x1b[48;5;{}m  \x1b[0m done\r\n",
+            i % 13,
+            i % 997 + 1,
+            i % 80 + 1,
+            16 + i % 216
+        ));
+    }
+    s.into_bytes()
 }
 
 struct Doc {
@@ -254,11 +280,7 @@ const PANEL_VIEWS: &[(&str, &str, &str)] = &[
         "Output",
         "Output from language servers and tasks arrives in M8.",
     ),
-    (
-        "terminal",
-        "Terminal",
-        "The integrated terminal arrives in M9.",
-    ),
+    (terminal::VIEW_ID, "Terminal", ""),
 ];
 
 const MAX_GROUPS: usize = 8;
@@ -412,6 +434,7 @@ pub struct Shell {
     /// Select this path in the explorer once its row exists.
     pending_reveal: Option<PathBuf>,
     lsp: lsp::LspState,
+    term: terminal::TermState,
 }
 
 /// A file's modification time, if readable.
@@ -525,6 +548,7 @@ impl Shell {
             explorer_context: None,
             pending_reveal: None,
             lsp: Default::default(),
+            term: Default::default(),
         };
         s.index_keys();
         s
@@ -621,6 +645,40 @@ impl Shell {
                     })
                 }),
             ),
+            EditorBench::TerminalScroll => {
+                let mut filled = false;
+                let mut up = true;
+                (
+                    "terminal_scroll",
+                    Box::new(move |ui: &Ui| {
+                        i += 1;
+                        if i > steps {
+                            return None;
+                        }
+                        let id = ui.focused()?;
+                        let t = ui.widget::<patina_terminal::TerminalView>(id)?;
+                        if !filled {
+                            t.feed(&terminal_bench_text(10_000));
+                            filled = true;
+                        }
+                        let (history, offset) = t.scroll_state();
+                        let (rows, lh) = t.rows_and_line_height().unwrap_or((24, 18.0));
+                        if offset + rows >= history {
+                            up = false;
+                        } else if offset < rows {
+                            up = true;
+                        }
+                        let dy = rows as f32 * lh * if up { -1.0 } else { 1.0 };
+                        Some(Event::Wheel {
+                            pos: ui.rect(id)?.center(),
+                            dx: 0.0,
+                            dy,
+                            phase: ScrollPhase::Moved,
+                            modifiers: Modifiers::NONE,
+                        })
+                    }),
+                )
+            }
         };
         Bench::new(name, step)
     }
@@ -747,14 +805,26 @@ impl Shell {
         );
         self.ids.panel_tabs = Some(ui.add_to(panel, ptabs));
         for (id, _, empty) in PANEL_VIEWS {
+            let is_term = *id == terminal::VIEW_ID;
             let v = ui.add_to(
                 panel,
                 Container::column().with_style(|st| {
                     grow(st);
-                    st.padding = pad(s.lg, s.md);
+                    if !is_term {
+                        st.padding = pad(s.lg, s.md);
+                    }
                 }),
             );
-            let e = ui.add_to(v, Label::new(*empty).muted().wrap());
+            let e = if is_term {
+                let e = ui.add_to(
+                    v,
+                    Container::column().with_style(|st| st.padding = pad(s.lg, s.md)),
+                );
+                ui.add_to(e, terminal::empty_label());
+                e
+            } else {
+                ui.add_to(v, Label::new(*empty).muted().wrap())
+            };
             match *id {
                 "workbench.panel.markers" => {
                     self.lsp.ids.problems_empty = Some(e);
@@ -767,6 +837,7 @@ impl Shell {
                     self.lsp.ids.output_list =
                         Some(ui.add_to(v, VirtualList::new("Output", lsp::Lines2(Vec::new()))));
                 }
+                terminal::VIEW_ID => self.build_terminal_view(ui, v, e),
                 _ => {}
             }
             self.ids.panel_views.push(v);
@@ -1776,6 +1847,9 @@ impl Shell {
             ui.update::<TabBar, _>(t, |b| b.set_active(Some(k)));
             ui.request_paint(t);
         }
+        if view == terminal::VIEW_ID {
+            self.terminal_view_shown(ui);
+        }
     }
 
     fn focus_editor(&mut self, ui: &mut Ui) {
@@ -2384,6 +2458,8 @@ impl Shell {
                         .set_message(ui, "No language server provides symbols for this document"),
                 }
             }
+            _ if id.starts_with("workbench.action.terminal.")
+                && self.terminal_command(ui, id, args.as_ref()) => {}
             "patina.lsp.restart" => self.lsp_restart(ui),
             "patina.lsp.showOutput" => {
                 self.show_panel_view(ui, "workbench.panel.output", false);
@@ -2760,6 +2836,15 @@ impl Shell {
         c.set("suggestWidgetVisible", self.lsp.has_suggest());
         c.set("inSnippetMode", self.lsp.in_snippet());
         c.set("editorHoverVisible", self.lsp_hover_visible());
+        c.set("terminalIsOpen", !self.term.terms.is_empty());
+        c.set("terminalCount", self.term.terms.len());
+        if let Some(t) = self.terminal_focused(ui) {
+            c.set("terminalFocus", true);
+            let selected = ui
+                .widget::<patina_terminal::TerminalView>(t)
+                .is_some_and(|v| v.selection_text().is_some());
+            c.set("terminalTextSelected", selected);
+        }
         for k in self.settings.keys() {
             let v = match self.settings.get(&k) {
                 Some(Json::Bool(b)) => Value::Bool(*b),
@@ -2925,8 +3010,20 @@ impl App for Shell {
             return false;
         }
         let cx = self.context(ui);
+        let in_terminal = self.terminal_focused(ui).is_some();
         match self.keymap.resolve(&press, &cx) {
             Resolution::NoMatch => false,
+            // In a terminal, keys go to the shell unless the command is
+            // one that skips it (`terminal.integrated.commandsToSkipShell`).
+            Resolution::Pending(_) if in_terminal && !self.terminal_allows_chords() => {
+                self.keymap.cancel_chord();
+                false
+            }
+            Resolution::Command { command, .. }
+                if in_terminal && !self.terminal_skips_shell(&command) =>
+            {
+                false
+            }
             Resolution::Pending(p) => {
                 self.set_message(
                     ui,
@@ -2998,6 +3095,7 @@ impl App for Shell {
         if self.find_action(ui, &action)
             || self.search_action(ui, &action)
             || self.lsp_action(ui, &action)
+            || self.terminal_action(ui, &action)
         {
             return;
         }
@@ -3105,6 +3203,7 @@ impl App for Shell {
             }
             ShellMsg::Files { index, took } => self.files_listed(ui, index, took),
             ShellMsg::Lsp(e) => self.lsp_event(ui, *e),
+            ShellMsg::Terminal { key, event } => self.terminal_event(ui, key, event),
             ShellMsg::FsChanged(c) => self.fs_changed(ui, c),
             ShellMsg::Reloaded { doc, result } => self.reloaded(ui, doc, result),
             ShellMsg::SearchBatch { generation, files } => self.search_batch(ui, generation, files),
@@ -3331,6 +3430,7 @@ impl App for Shell {
     fn exiting(&mut self, ui: &mut Ui) {
         self.save_state(ui);
         self.lsp_shutdown();
+        self.terminal_shutdown(ui);
     }
 }
 

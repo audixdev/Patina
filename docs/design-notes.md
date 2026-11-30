@@ -165,6 +165,29 @@ colors change, so the UI stays recognisably Patina.
   left; language server progress ("rust-analyzer: Indexing 40%") or
   "starting"/"stopped" on the right, nothing while idle.
 
+## Integrated terminal (M9)
+
+- **Surface:** the panel background (`terminal.background`, defaulting to
+  the panel's surface), 6 px inner padding, the editor's monospace font
+  and code size (`terminal.integrated.fontSize` overrides it). A terminal
+  tab bar sits above the terminals (same tabs as editor groups, closable)
+  and only shows when a terminal exists.
+- **ANSI palette:** our own 16 colors per Verdigris theme
+  (`TerminalColors` in `patina-theme`), built from the syntax palette's
+  hues (rose clay, lichen, brass, patina blue, lavender, verdigris). The
+  six hues and their bright variants are WCAG AA text on the terminal
+  background, bright black at least 3:1 (a unit test). Imported VS Code
+  themes map `terminal.ansi*`, `terminal.background/foreground`,
+  `terminal.selectionBackground` and `terminalCursor.foreground`.
+- **Cursor:** a filled block in the accent (its character in the
+  background color) while focused, a 1 px outline when not; bar and
+  underline shapes when the application asks. No blinking (as the
+  editor).
+- **Scrollbar:** a 6 px thumb at the right edge only while scrolled back
+  or hovered. **Links:** underlined while Ctrl is held over them.
+- **Exit note:** a shell that fails keeps its output with a one-line band
+  at the bottom ("…exited with code N. Press any key to close it.").
+
 ## Things that may look close to VS Code: flagged for review
 
 - **ASK — extension API version string.** The `vscode` shim reports

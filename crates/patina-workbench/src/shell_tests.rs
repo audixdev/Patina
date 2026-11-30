@@ -3,8 +3,8 @@
 
 use super::*;
 use patina_text::{Selection, Selections};
-use patina_ui::MonoMeasure;
 use patina_ui::geom::Size;
+use patina_ui::{ClipboardKind, MonoMeasure};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
@@ -87,12 +87,7 @@ impl H {
                 .iter()
                 .flat_map(|g| &g.docs)
                 .any(|d| d.loading || d.saving)
-                || self
-                    .shell
-                    .explorer
-                    .root
-                    .as_ref()
-                    .is_some_and(|r| self.shell.explorer.is_loading(r))
+                || self.shell.explorer.any_loading()
                 || self.shell.quick.walking.is_some()
                 || self.shell.search.running;
             let wait = if pending {
@@ -1462,4 +1457,151 @@ fn lsp_keystroke_cost() {
             }
         }
     }
+}
+
+fn terminal_screen(h: &H) -> Vec<String> {
+    match h.shell.active_terminal_view() {
+        Some(v) => {
+            h.ui.widget::<patina_terminal::TerminalView>(v)
+                .unwrap()
+                .screen_text()
+        }
+        None => Vec::new(),
+    }
+}
+
+#[test]
+fn integrated_terminal() {
+    let dir = tmp("terminal");
+    std::fs::write(
+        dir.join("config/settings.json"),
+        r#"{
+            "terminal.integrated.defaultProfile.linux": "sh",
+            "terminal.integrated.profiles.linux": { "sh": { "path": "sh" } },
+            "terminal.integrated.env.linux": { "PS1": "$ ", "ENV": "" }
+        }"#,
+    )
+    .unwrap();
+    let mut h = H::with(dir.clone(), config(&dir));
+
+    // Ctrl+` shows the Terminal view with a shell in the workspace folder.
+    h.key("ctrl+`");
+    assert!(h.shell.layout.panel_visible);
+    assert_eq!(h.shell.layout.panel_view, "terminal");
+    assert_eq!(h.shell.term.terms.len(), 1);
+    let view = h.shell.active_terminal_view().unwrap();
+    assert_eq!(h.ui.focused(), Some(view));
+    h.ui.paint(&mut MonoMeasure);
+
+    // Typing reaches the shell; Ctrl+K is not swallowed as a chord.
+    h.typ("echo $((6*7)) $(basename $PWD)");
+    h.key("enter");
+    assert!(
+        h.wait_for(|h| terminal_screen(h).iter().any(|l| l == "42 project")),
+        "{:?}",
+        terminal_screen(&h)
+    );
+    h.key("ctrl+k");
+    assert!(h.shell.keymap.pending().is_none());
+    // Workbench commands that skip the shell still run.
+    h.key("ctrl+shift+p");
+    assert!(h.shell.palette.is_some());
+    h.key("escape");
+    assert!(h.shell.palette.is_none());
+    h.ui.set_focus(Some(view), &mut MonoMeasure);
+    h.pump();
+
+    // Select all + Ctrl+Shift+C copies.
+    h.run("workbench.action.terminal.selectAll");
+    h.ui.set_focus(Some(view), &mut MonoMeasure);
+    h.key("ctrl+shift+c");
+    let copied = h.ui.clipboard().get(ClipboardKind::Clipboard).unwrap();
+    assert!(copied.contains("42 project"), "{copied:?}");
+
+    // Ctrl+click on `path:line` opens the file there.
+    h.typ("printf 'see src/lib.rs:1:4 now\\n'");
+    h.key("enter");
+    assert!(h.wait_for(|h| {
+        terminal_screen(h)
+            .iter()
+            .any(|l| l == "see src/lib.rs:1:4 now")
+    }));
+    h.ui.paint(&mut MonoMeasure);
+    let screen = terminal_screen(&h);
+    let row = screen
+        .iter()
+        .position(|l| l == "see src/lib.rs:1:4 now")
+        .unwrap();
+    let rect = h.ui.rect(view).unwrap();
+    let pos =
+        h.ui.widget::<patina_terminal::TerminalView>(view)
+            .unwrap()
+            .cell_center(rect, row, 6)
+            .unwrap();
+    h.ui.dispatch(
+        Event::PointerDown {
+            pos,
+            button: patina_ui::event::PointerButton::Primary,
+            modifiers: Modifiers::CTRL,
+            clicks: 1,
+        },
+        &mut MonoMeasure,
+    );
+    h.ui.dispatch(
+        Event::PointerUp {
+            pos,
+            button: patina_ui::event::PointerButton::Primary,
+            modifiers: Modifiers::CTRL,
+        },
+        &mut MonoMeasure,
+    );
+    h.pump();
+    assert_eq!(h.tabs(0), ["lib.rs"]);
+    let head = h.active_editor().editor().primary().head;
+    assert_eq!(head, 3);
+
+    // A second terminal, then `exit` closes it; killing the last one
+    // hides the panel.
+    h.run("workbench.action.terminal.new");
+    assert_eq!(h.shell.term.terms.len(), 2);
+    let second = h.shell.active_terminal_view().unwrap();
+    assert_eq!(h.ui.focused(), Some(second));
+    h.typ("exit");
+    h.key("enter");
+    assert!(h.wait_for(|h| h.shell.term.terms.len() == 1));
+    h.run("workbench.action.terminal.kill");
+    assert!(h.shell.term.terms.is_empty());
+    assert!(!h.shell.layout.panel_visible);
+}
+
+#[test]
+fn a_failing_shell_keeps_its_terminal_until_a_key() {
+    let dir = tmp("terminal-exit");
+    std::fs::write(
+        dir.join("config/settings.json"),
+        r#"{
+            "terminal.integrated.defaultProfile.linux": "f",
+            "terminal.integrated.profiles.linux": {
+                "f": { "path": "sh", "args": ["-c", "echo bye; exit 7"] }
+            }
+        }"#,
+    )
+    .unwrap();
+    let mut h = H::with(dir.clone(), config(&dir));
+    h.run("workbench.action.terminal.focus");
+    assert_eq!(h.shell.term.terms.len(), 1);
+    // The note shows once the exit is reported; the terminal stays.
+    let note = |h: &H| {
+        let v = h.shell.active_terminal_view()?;
+        let t = h.ui.widget::<patina_terminal::TerminalView>(v)?;
+        t.exit_note().map(str::to_owned)
+    };
+    assert!(h.wait_for(|h| note(h).is_some()));
+    assert!(note(&h).unwrap().contains("code 7"));
+    assert!(terminal_screen(&h).iter().any(|l| l == "bye"));
+    assert_eq!(h.shell.term.terms.len(), 1);
+    let view = h.shell.active_terminal_view().unwrap();
+    h.ui.set_focus(Some(view), &mut MonoMeasure);
+    h.key("x");
+    assert!(h.shell.term.terms.is_empty());
 }

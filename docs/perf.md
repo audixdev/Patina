@@ -22,6 +22,17 @@ for every number.
 | Open + scroll 100 MB file | no freeze | Load 173 ms off the UI thread; window shown first. Worst-case page-jump scroll p99 7.8 ms/frame | Met for the spike |
 | Lazy extension host | starts only on activation | Verified: no process until the first command; 28–30 ms to ready | Met |
 
+M9 update: the integrated terminal. Keystroke → GPU done in a
+10k-line Rust file is **3.3–3.6 ms p99** without a language server and
+**5.5–5.8 ms p99 with rust-analyzer attached** (**met** for our share;
+first end-to-end confirmation since M6, covering M7 and M8 too).
+Startup with a terminal opened before the first frame: +3 ms p50 over
+a panel-only start (115 vs 112 ms interleaved, n=20; **met**) after
+warming bold monospace on the font thread (cold, it cost the first frame
+~9 ms). Paging a full terminal screen per frame: 2.8 ms p50, 6.3 ms p99
+to GPU done. Idle with a terminal: 0 CPU ticks in 10 s, RSS 134 MiB
+(**met**); +1–2 MB RSS and 2 threads per terminal. See "M9".
+
 M8 update: language servers add **~0.005 ms** of UI-thread work per
 keystroke (sync + completion request; p50 0.033 → 0.035 ms for key
 handling, headless, with rust-analyzer attached to a 10k-line file).
@@ -64,6 +75,94 @@ Linux default (decision D5)**, cold start to first presented frame 81 ms
 p50 (**met**; Vulkan, now only a fallback, 198 ms); idle RSS 127–129 MiB
 (met), idle CPU 0 ticks in 10 s. Details in "M3: the `patina` binary opens
 a window".
+
+## M9: integrated terminal (2026-11-30)
+
+Machine A, uncommitted working tree on `bae7820`, release profile, GL,
+Wayland (KDE). The desktop was in use during these runs (pointer
+movement over the window), so expect some noise; machine A's baseline
+startup measured 100–112 ms p50 today versus 84 ms in M6 (same binary
+modes; Mesa 26.1.8 this run).
+
+### Startup with a terminal
+
+`scripts/bench-startup.sh -n 20 -- target/release/patina --startup-report
+[--command workbench.action.terminal.focus] .` and an interleaved loop of
+the two modes (`startup_first_frame_ms`, 20 runs each, alternating):
+
+| Mode | p50 | p90 |
+|---|---|---|
+| Problems panel shown (baseline) | 112.0 ms | 122.8 ms |
+| Terminal shown, shell spawned before the first frame | 115.3 ms | 121.4 ms |
+
+**Budget (< 150 ms): met.** Spawning the shell takes 1.2–2.3 ms on the
+UI thread (`openpty` + fork/exec, logged as `terminal started
+spawn_ms`). Before warming bold monospace in `FontInit`, the terminal's
+first frame took ~20 ms of CPU instead of ~11 ms: the shell prompt is
+bold and the bold face was loaded and parsed on the UI thread. The font
+thread now warms monospace 700 as well (it still finishes at 40–60 ms,
+well before the GPU at ~85 ms).
+
+### Idle
+
+`PATINA_HOME=<scratch> scripts/measure-idle.sh --no-lsp [--command
+workbench.action.terminal.focus] .` (new this milestone; the M6 method:
+`/proc/<pid>/stat` utime+stime from 3 s to 13 s):
+
+| | CPU ticks | RSS | Anonymous | PSS | Threads |
+|---|---|---|---|---|---|
+| no terminal | 0 | 132.4 MiB | 29.6 MiB | 87.1 MiB | 16 |
+| one terminal (bash), pointer moving over the window | 3 | 133.5 MiB | 30.6 MiB | 88.2 MiB | 18 |
+| one terminal (bash), no input (`scripts/measure-idle.sh`) | **0** | 134.1 MiB | 30.6 MiB | 88.7 MiB | 18 |
+
+**Budget (< 150 MB): met** (RSS); **0 CPU ticks** with a terminal when
+nothing touches the window. The 3 ticks of the second row were input: a
+trace (`--log-level=patina_ui=trace`) of that setup shows 520
+pointer-move events from the desktop user and frames only after
+pointer/focus events; after the prompt's frame the terminal caused none.
+Per terminal: alacritty's PTY reader thread and our join thread.
+
+### Paging through terminal scrollback (GUI)
+
+`target/release/patina --bench-terminal-scroll 500 .`: a terminal in the
+panel (25 rows × ~170 columns at the default size), 10,000 colored lines
+fed straight into the emulator (bold, 16/256 colors, dim, backgrounds),
+one wheel event of a full page per frame, so every row is new each
+frame:
+
+| | p50 | p99 | max |
+|---|---|---|---|
+| CPU to present | 2.57 ms | 4.78 ms | 8.35 ms |
+| to GPU done | 2.76 ms | 6.25 ms | 9.39 ms |
+
+25 rows shaped per frame (no prefetching for terminals yet).
+
+### Emulation cost (criterion, `cargo bench -p patina-terminal`)
+
+| Bench | Time |
+|---|---|
+| `parse_10k_colored_lines` (1.25 MiB of SGR-heavy output into a 200×50 grid with scrollback; the I/O thread) | 49.9 ms (25 MiB/s) |
+| `build_rows_200x50` (a full screen to text runs and backgrounds; UI thread, before shaping) | 235 µs |
+
+alacritty's I/O thread parses at most 64 KiB per lock, so the UI waits at
+most a few milliseconds for the grid during an output flood; the UI
+gets one wakeup per painted frame, not one per read.
+
+### Keystroke → GPU done (10k-line Rust file)
+
+`target/release/patina [--no-lsp] --bench-type 1000 <generated crate>/src/main.rs`
+(9,999 lines, `fn f{i}(x: u32) -> u32 { … }`), two runs each:
+
+| | p50 | p99 | max |
+|---|---|---|---|
+| `--no-lsp` | 1.95 / 1.96 ms | 3.57 / 3.32 ms | 10.1 / 8.5 ms |
+| rust-analyzer attached | 4.44 / 4.35 ms | 5.47 / 5.82 ms | 10.1 / 14.6 ms |
+
+**Budget (< 8 ms p99): met for our share.** With rust-analyzer, CPU to
+present is unchanged (p99 3.4–3.5 ms); the extra time is the GPU wait
+while the server works on other cores. RSS at the end of the LSP run
+was 178–186 MiB (a bench, not idle; rust-analyzer's memory is its own
+process).
 
 ## M8: language servers (2026-11-29)
 

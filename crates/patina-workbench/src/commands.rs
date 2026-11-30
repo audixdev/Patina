@@ -408,6 +408,92 @@ const WORKBENCH: &[(&str, &str, &str)] = &[
         "File",
         "Reveal Active File in Explorer View",
     ),
+    (
+        "workbench.action.terminal.toggleTerminal",
+        "View",
+        "Toggle Terminal",
+    ),
+    (
+        "workbench.action.terminal.new",
+        "Terminal",
+        "Create New Terminal",
+    ),
+    (
+        "workbench.action.terminal.focus",
+        "Terminal",
+        "Focus Terminal",
+    ),
+    (
+        "workbench.action.terminal.kill",
+        "Terminal",
+        "Kill the Active Terminal Instance",
+    ),
+    (
+        "workbench.action.terminal.killAll",
+        "Terminal",
+        "Kill All Terminals",
+    ),
+    (
+        "workbench.action.terminal.focusNext",
+        "Terminal",
+        "Focus Next Terminal",
+    ),
+    (
+        "workbench.action.terminal.focusPrevious",
+        "Terminal",
+        "Focus Previous Terminal",
+    ),
+    (
+        "workbench.action.terminal.copySelection",
+        "Terminal",
+        "Copy Selection",
+    ),
+    (
+        "workbench.action.terminal.paste",
+        "Terminal",
+        "Paste into Active Terminal",
+    ),
+    (
+        "workbench.action.terminal.selectAll",
+        "Terminal",
+        "Select All",
+    ),
+    ("workbench.action.terminal.clear", "Terminal", "Clear"),
+    (
+        "workbench.action.terminal.scrollUp",
+        "Terminal",
+        "Scroll Up (Line)",
+    ),
+    (
+        "workbench.action.terminal.scrollDown",
+        "Terminal",
+        "Scroll Down (Line)",
+    ),
+    (
+        "workbench.action.terminal.scrollUpPage",
+        "Terminal",
+        "Scroll Up (Page)",
+    ),
+    (
+        "workbench.action.terminal.scrollDownPage",
+        "Terminal",
+        "Scroll Down (Page)",
+    ),
+    (
+        "workbench.action.terminal.scrollToTop",
+        "Terminal",
+        "Scroll to Top",
+    ),
+    (
+        "workbench.action.terminal.scrollToBottom",
+        "Terminal",
+        "Scroll to Bottom",
+    ),
+    (
+        "workbench.action.terminal.runSelectedText",
+        "Terminal",
+        "Run Selected Text In Active Terminal",
+    ),
 ];
 
 #[cfg(test)]
@@ -432,8 +518,10 @@ mod tests {
         let rows = r.search("toggle side bar");
         assert_eq!(rows[0].id, "workbench.action.toggleSidebarVisibility");
         let rows = r.search("tsb");
+        // "Terminal: Scroll to Bottom" and "Toggle Status Bar" are acronym
+        // matches too.
         assert!(
-            rows[..2]
+            rows[..3]
                 .iter()
                 .any(|i| i.id == "workbench.action.toggleSidebarVisibility")
         );

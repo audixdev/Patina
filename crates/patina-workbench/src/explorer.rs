@@ -79,6 +79,11 @@ impl Explorer {
         self.loading.iter().any(|d| d == dir)
     }
 
+    /// Some folder is still being read.
+    pub fn any_loading(&self) -> bool {
+        !self.loading.is_empty()
+    }
+
     pub fn mark_loading(&mut self, dir: &Path) {
         if !self.is_loading(dir) {
             self.loading.push(dir.to_path_buf());
