@@ -610,8 +610,9 @@ fn expand_home(p: &str) -> PathBuf {
     }
 }
 
-/// Opens a URL with the desktop's handler (user-initiated: a Ctrl+click).
-fn open_url(url: &str) -> std::io::Result<()> {
+/// Opens a URL with the desktop's handler (user-initiated: a Ctrl+click
+/// on a terminal link, or a click on the update notice).
+pub(super) fn open_url(url: &str) -> std::io::Result<()> {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {

@@ -1605,3 +1605,71 @@ fn a_failing_shell_keeps_its_terminal_until_a_key() {
     h.key("x");
     assert!(h.shell.term.terms.is_empty());
 }
+
+#[test]
+fn update_notice() {
+    use crate::update::{self, Release, UpdateState};
+    use patina_ui::widgets::Button;
+    use std::sync::atomic::Ordering;
+    let release = |v: &str| Release {
+        version: v.into(),
+        url: format!("{}/releases/tag/{v}", update::REPOSITORY),
+    };
+    let mut h = H::new("update-notice");
+    let notice = h.shell.ids.status_update.unwrap();
+    // Off by default: no notice, no background thread.
+    assert!(h.ui.is_hidden(notice));
+    assert!(!h.shell.update.running.load(Ordering::SeqCst));
+
+    // A check that finds a newer release shows the notice.
+    h.shell
+        .update_result(&mut h.ui, true, Ok(release("999.0.0")));
+    assert!(!h.ui.is_hidden(notice));
+    assert_eq!(
+        h.ui.widget::<Button>(notice).unwrap().label(),
+        "Update available: 999.0.0"
+    );
+    assert!(h.status().contains("Patina 999.0.0 is available"));
+    // Up to date: hidden again.
+    h.shell
+        .update_result(&mut h.ui, true, Ok(release(update::CURRENT)));
+    assert!(h.ui.is_hidden(notice));
+    assert!(h.status().contains("is up to date"));
+    // Failures only show up for the command.
+    h.shell
+        .update_result(&mut h.ui, true, Err("no published release found".into()));
+    assert!(h.status().contains("Update check failed"));
+
+    // Turning the setting on shows what the last check found, without
+    // asking again (checked just now: the thread waits a day).
+    let state = h.dir.join("state");
+    update::save_state(
+        &state,
+        &UpdateState {
+            checked_at: update::unix_now(),
+            latest: Some(release("v999.1.0")),
+        },
+    )
+    .unwrap();
+    std::fs::write(
+        h.dir.join("config/settings.json"),
+        r#"{ "patina.update.checkAutomatically": true }"#,
+    )
+    .unwrap();
+    h.shell.reload_settings(&mut h.ui);
+    assert!(!h.ui.is_hidden(notice));
+    assert_eq!(
+        h.ui.widget::<Button>(notice).unwrap().label(),
+        "Update available: 999.1.0"
+    );
+    assert!(h.shell.update.running.load(Ordering::SeqCst));
+    assert_eq!(
+        h.shell.update.notice.as_ref().map(|r| r.url.as_str()),
+        Some(release("v999.1.0").url.as_str())
+    );
+    // Off again: the sleeping thread ends when it wakes (before it would
+    // see the deleted state directory as due and go online).
+    std::fs::write(h.dir.join("config/settings.json"), "{}").unwrap();
+    h.shell.reload_settings(&mut h.ui);
+    assert!(!h.shell.update.enabled.load(Ordering::SeqCst));
+}

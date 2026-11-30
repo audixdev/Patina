@@ -108,7 +108,7 @@ pub fn global_path(state_dir: &Path) -> PathBuf {
     state_dir.join("workbench.json")
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     let text = std::fs::read_to_string(path).ok()?;
     match serde_json::from_str(&text) {
         Ok(v) => Some(v),
@@ -121,7 +121,7 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
 
 /// Writes atomically (temp file + rename) so a crash never leaves half a
 /// file.
-fn write_json<T: Serialize>(path: &Path, v: &T) -> std::io::Result<()> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, v: &T) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }

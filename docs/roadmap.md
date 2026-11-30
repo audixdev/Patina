@@ -419,6 +419,17 @@ startup) come first.
       open; [x] re-measure Patina vs VS Code and update the README
       (VSCodium not installed, not measured)
 
+#### Releases (ADR 0005)
+- [x] `release.yml`: a version tag builds on Ubuntu 22.04 and creates a
+      draft release (archive from `scripts/package-linux.sh`, SHA-256)
+- [x] Desktop launcher (`assets/linux/patina.desktop`, app id `patina`),
+      `install.sh` for the archive, `nix/package.nix` for Nix/NixOS
+- [x] Opt-in update check (`patina.update.checkAutomatically`, "Patina:
+      Check for Updates"): daily at most, status bar link, notify only
+- [ ] First tagged release; manual rows in `docs/manual-tests.md`
+- [ ] Later: macOS/Windows packages, signed archives and self-update,
+      AppImage or Flatpak if wanted
+
 ### Open decisions for Phase 1 (maintainer)
 
 | # | Decision | Needed by | Proposed default |

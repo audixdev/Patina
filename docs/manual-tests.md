@@ -146,6 +146,16 @@ Open this repository (`PATINA_HOME` set to a scratch directory).
 | IME (fcitx5 / IBus): composing in the terminal commits the text to the shell | not run |
 | `cargo test` in the integrated terminal while editing in another group: typing in the editor stays smooth | not run |
 
+## Releases and desktop integration (ADR 0005)
+
+| Case | Result |
+|---|---|
+| Push a test tag (`0.0.1`): `release.yml` goes green and a draft release with the archive and `.sha256` appears; publishing it works | not run |
+| On another distro (Ubuntu, Fedora): unpack the archive, `./install.sh`; Patina is in the application menu with its icon and starts from it; the running window groups under the launcher's icon in the taskbar/dock; `./install.sh --uninstall` removes it | install/uninstall into a scratch prefix checked; launch not run |
+| NixOS: `nix-env -if .` puts Patina in the application menu (KDE, GNOME); it starts from there and from "Open With" on a text file in the file manager | not run |
+| "Patina: Check for Updates" before any release is published: "Update check failed: no published release found" | not run |
+| With `patina.update.checkAutomatically` on and a published release newer than the build: "Update available: X.Y.Z" in the status bar within ~10 s; clicking it opens the release page; with the setting off nothing is requested (check with `strace -f -e execve`: no `curl`) | not run |
+
 ## Screen reader (M10)
 
 Orca on GNOME and KDE: the editor reads as a multi-line text field; arrow

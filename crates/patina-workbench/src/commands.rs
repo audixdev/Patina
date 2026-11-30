@@ -336,6 +336,12 @@ const WORKBENCH: &[(&str, &str, &str)] = &[
     ),
     ("patina.lsp.restart", "Language Servers", "Restart"),
     ("patina.lsp.showOutput", "Language Servers", "Show Output"),
+    ("patina.update.check", "Patina", "Check for Updates"),
+    (
+        "patina.update.openReleasePage",
+        "Patina",
+        "Open Release Page",
+    ),
     (
         "workbench.action.toggleLightDarkThemes",
         "Preferences",

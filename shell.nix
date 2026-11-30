@@ -27,6 +27,7 @@ pkgs.mkShell {
     rust-analyzer
     pkg-config
     nodejs
+    librsvg # rsvg-convert for scripts/package-linux.sh
   ] ++ runtimeLibs;
   # winit/wgpu dlopen these at runtime.
   LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;

@@ -55,6 +55,7 @@ mod lsp;
 mod quick_open;
 mod search_view;
 mod terminal;
+mod update;
 
 #[derive(Clone, Debug, Default)]
 pub struct ShellConfig {
@@ -125,6 +126,11 @@ pub enum ShellMsg {
     },
     /// A language server event (M8).
     Lsp(Box<patina_lsp::ServerEvent>),
+    /// An update check finished (`manual`: the user ran the command).
+    Update {
+        manual: bool,
+        result: Result<crate::update::Release, String>,
+    },
 }
 
 /// A file read on the loader thread.
@@ -387,6 +393,8 @@ struct Ids {
     status_lang: Option<WidgetId>,
     status_problems: Option<WidgetId>,
     status_lsp: Option<WidgetId>,
+    /// "Update available" notice (hidden until a check finds one).
+    status_update: Option<WidgetId>,
     palette: Option<WidgetId>,
     palette_input: Option<WidgetId>,
     palette_list: Option<WidgetId>,
@@ -435,6 +443,7 @@ pub struct Shell {
     pending_reveal: Option<PathBuf>,
     lsp: lsp::LspState,
     term: terminal::TermState,
+    update: update::UpdateUi,
 }
 
 /// A file's modification time, if readable.
@@ -549,6 +558,7 @@ impl Shell {
             pending_reveal: None,
             lsp: Default::default(),
             term: Default::default(),
+            update: Default::default(),
         };
         s.index_keys();
         s
@@ -889,6 +899,7 @@ impl Shell {
         let item = |ui: &mut Ui, text: &str| {
             Some(ui.add_to(right, Label::new(text).role(TextRole::Caption).muted()))
         };
+        self.ids.status_update = Some(self.build_update_notice(ui, right));
         self.ids.status_lsp = item(ui, "");
         self.ids.status_pos = item(ui, "");
         self.ids.status_indent = item(ui, "");
@@ -1122,6 +1133,7 @@ impl Shell {
             }
         }
         self.lsp_apply_settings();
+        self.update_apply_settings(ui);
         // `files.associations` may have changed.
         for g in 0..self.groups.len() {
             for i in 0..self.groups[g].docs.len() {
@@ -2461,6 +2473,8 @@ impl Shell {
             _ if id.starts_with("workbench.action.terminal.")
                 && self.terminal_command(ui, id, args.as_ref()) => {}
             "patina.lsp.restart" => self.lsp_restart(ui),
+            "patina.update.check" => self.update_check_now(ui),
+            "patina.update.openReleasePage" => self.update_open_page(ui),
             "patina.lsp.showOutput" => {
                 self.show_panel_view(ui, "workbench.panel.output", false);
                 self.lsp_refresh_output(ui);
@@ -3055,6 +3069,10 @@ impl App for Shell {
                 self.gear_menu(ui);
                 return;
             }
+            if Some(src) == ids.status_update {
+                self.update_open_page(ui);
+                return;
+            }
         }
         // Palette.
         if Some(src) == ids.palette_input {
@@ -3203,6 +3221,7 @@ impl App for Shell {
             }
             ShellMsg::Files { index, took } => self.files_listed(ui, index, took),
             ShellMsg::Lsp(e) => self.lsp_event(ui, *e),
+            ShellMsg::Update { manual, result } => self.update_result(ui, manual, result),
             ShellMsg::Terminal { key, event } => self.terminal_event(ui, key, event),
             ShellMsg::FsChanged(c) => self.fs_changed(ui, c),
             ShellMsg::Reloaded { doc, result } => self.reloaded(ui, doc, result),

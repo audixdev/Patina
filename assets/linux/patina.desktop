@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Patina
+GenericName=Code Editor
+Comment=Fast, lightweight code editor that runs VS Code extensions
+Exec=patina %f
+Icon=patina
+Terminal=false
+Categories=Development;TextEditor;IDE;
+Keywords=editor;code;programming;text;
+MimeType=text/plain;
+StartupNotify=true
+StartupWMClass=patina
+Actions=new-empty-window;
+
+[Desktop Action new-empty-window]
+Name=New Empty Window
+Exec=patina
+Icon=patina

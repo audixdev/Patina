@@ -23,6 +23,7 @@ pub mod settings;
 mod shell;
 pub mod state;
 pub mod themes;
+pub mod update;
 pub mod when;
 
 pub use patina_theme as theme;

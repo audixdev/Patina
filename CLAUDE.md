@@ -58,6 +58,10 @@ Accepted decisions (see `docs/adr/`):
 - ADR 0003 — Widgets: retained tree with taffy flexbox, events bubble from
   the hit/focused widget, widgets report through an action queue, explicit
   invalidation, painting into a plain `Scene` (GPU-free tests).
+- ADR 0005 — Releases: CI builds a draft GitHub release from
+  a version tag (`.github/workflows/release.yml`); desktop launcher with
+  app id `patina`; opt-in daily update check through the system `curl`,
+  notify-only (status bar link), off by default.
 - ADR 0004 — Highlighting: tree-sitter with
   statically linked grammars, parsed on the `patina-syntax` worker thread;
   tokens named by TextMate scopes so VS Code themes, Phase 2 TextMate
@@ -84,6 +88,14 @@ Known pitfalls:
   folders of open files; `patina_workspace::watch`): recursive inotify
   on `target/`/`node_modules/` is slow and hits `max_user_watches`.
   Quick Open and search walk the tree when they run.
+- Release binaries come from CI only: a binary built in `nix-shell` uses
+  the `/nix/store` loader and needs the shell's `LD_LIBRARY_PATH`, so it
+  does not run from a launcher or on other machines. Locally use
+  `nix-build` (wrapped) or the release archive.
+- The update check (`crate::update`, `shell/update.rs`) is the only
+  network call besides extension installs: opt-in
+  (`patina.update.checkAutomatically`) or the "Check for Updates"
+  command, never before the first frame, at most daily per machine.
 - `patina --command 'ID [JSON args]'` runs commands after startup
   (manual tests, screenshots, benches with the find bar open).
 - Syntax: the UI thread never parses. `EditorView::prepare` hands buffer
@@ -126,7 +138,11 @@ Repository layout:
 - `scripts/` — `bench-startup.sh` (the external startup timer used for every
   startup number in `docs/perf.md`), `measure-idle.sh` (idle CPU and
   memory), `third-party-licenses.py` (license bundle for release builds;
-  `--check` in CI).
+  `--check` in CI), `package-linux.sh` (release archive; run by
+  `release.yml`).
+- `assets/linux/` — `patina.desktop` and `install.sh` (shipped in the
+  release archive). `nix/package.nix` + `default.nix` — Nix package with
+  the launcher (`nix-env -if .`).
 - `exthost/` — Node extension host (plain JS, no build step yet).
 - `spikes/` — throwaway Phase 0 experiments; not shipped. Only
   `exthost-spike` is left (CI runs it end to end); `ui-spike` and
@@ -205,4 +221,6 @@ nix-shell --run "target/release/patina --bench-terminal-scroll 500 ."  # full te
 nix-shell --run "cargo run -p patina-lsp --example lsp-probe -- FILE rust NEEDLE"  # a real server's latency
 nix-shell --run "PATINA_LSP_BENCH=crate/src/main.rs cargo test --release -p patina-workbench lsp_keystroke_cost -- --ignored --nocapture"
 nix-shell --run "cargo run -p exthost-spike"           # Phase 0 ext host spike
+nix-build && nix-env -if .                             # install with launcher (Nix/NixOS)
+git tag 0.1.0 && git push origin 0.1.0                 # draft release (version must match Cargo.toml)
 ```

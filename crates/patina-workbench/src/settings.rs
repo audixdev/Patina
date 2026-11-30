@@ -217,6 +217,12 @@ pub fn core_schema() -> Vec<Schema> {
             default: json!("auto"),
             description: "Line ending of new files (`auto`: the platform's).",
         },
+        Schema {
+            key: "patina.update.checkAutomatically",
+            kind: Kind::Bool,
+            default: json!(false),
+            description: "Ask GitHub once a day whether a newer Patina release exists and show a notice in the status bar. Off by default: without it Patina only checks when you run \"Patina: Check for Updates\". Nothing is downloaded or installed.",
+        },
     ]
 }
 

@@ -52,11 +52,18 @@ so the product and its branding look like one thing.
 - Describe compatibility factually ("runs VS Code extensions"); never imply
   affiliation with Microsoft or VSCodium.
 
+## Packaging
+
+- Linux: `scripts/package-linux.sh` and `nix/package.nix` rasterize PNGs
+  (16–512 px; `icon-small.svg` below 48 px) with `rsvg-convert` and
+  install them as `hicolor/*/apps/patina.png` next to
+  `assets/linux/patina.desktop`. The window's app id is `patina`, so
+  desktop shells take the icon from the launcher.
+
 ## Still to do
 
-- Rasterize PNGs (16, 32, 48, 64, 128, 256, 512) and an `.ico`/`.icns`
-  at packaging time; no rasterizer is available in the dev shell yet.
-- Hook the icon into the window (`winit` window icon) and a `.desktop`
-  file once packaging exists.
+- `.ico`/`.icns` for Windows and macOS packages.
+- A `winit` window icon for X11 window managers that ignore `.desktop`
+  files.
 - Maintainer to eyeball the mark against VS Code's logo (see
   `docs/design-notes.md`); we believe the overlap is none.

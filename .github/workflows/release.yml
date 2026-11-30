@@ -1,0 +1,91 @@
+# .github/workflows/release.yml
+# Builds the release binary and creates a DRAFT release whenever a tag like
+# 0.5.1 (or v0.5.1) is pushed. Review the notes, then press Publish.
+#
+#   git tag 0.5.1 && git push origin 0.5.1
+#
+# The tag must match `version` in Cargo.toml. Tags with a suffix
+# (0.6.0-beta.1) become pre-releases. "Run workflow" (manual dispatch)
+# builds and uploads the archive as a workflow artifact without creating a
+# release, for a dry run.
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+*"
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    # The oldest supported runner: the binary needs this glibc (2.35) or
+    # newer, so building here keeps it running on most distributions.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches Cargo.toml version
+        if: github.ref_type == 'tag'
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxcb1-dev \
+            libfontconfig1-dev libfreetype-dev librsvg2-bin
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked -p patina-app
+
+      - name: Smoke test
+        env:
+          PATINA_HOME: ${{ runner.temp }}/patina-home
+        run: target/release/patina --version
+
+      - name: Package
+        id: package
+        run: |
+          archive=$(scripts/package-linux.sh target/release/patina | tail -n1)
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          objdump -T target/release/patina | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patina-linux
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.archive }}.sha256
+
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" \
+            --draft $pre --verify-tag \
+            --title "Patina ${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            "$ARCHIVE" "$ARCHIVE.sha256"

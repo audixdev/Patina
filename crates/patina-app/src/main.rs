@@ -110,6 +110,8 @@ fn main() -> ExitCode {
         commands,
     });
     let mut opts = RunOptions::new(title);
+    // Matches `assets/linux/patina.desktop` (`StartupWMClass=patina`).
+    opts.app_id = Some("patina".into());
     opts.gpu = gpu;
     opts.fonts = Some(fonts);
     opts.started = t0;

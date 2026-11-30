@@ -112,6 +112,10 @@ pub type FirstFrameHook = Box<dyn FnOnce(&FirstFrameReport)>;
 
 pub struct RunOptions {
     pub title: String,
+    /// The window's application id (Wayland `app_id`, X11 `WM_CLASS`).
+    /// Desktop shells match it against the `.desktop` file's name or
+    /// `StartupWMClass` to group windows with their launcher and icon.
+    pub app_id: Option<String>,
     /// Initial inner size in logical pixels.
     pub size: (f64, f64),
     pub theme: Theme,
@@ -134,6 +138,7 @@ impl RunOptions {
     pub fn new(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
+            app_id: None,
             size: (1100.0, 720.0),
             theme: Theme::default(),
             gpu: GpuInit::deferred(),
@@ -145,6 +150,37 @@ impl RunOptions {
             bench: None,
         }
     }
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+fn with_app_id(
+    attrs: winit::window::WindowAttributes,
+    app_id: Option<&str>,
+) -> winit::window::WindowAttributes {
+    use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
+    let Some(id) = app_id else { return attrs };
+    let attrs = WindowAttributesExtWayland::with_name(attrs, id, id);
+    WindowAttributesExtX11::with_name(attrs, id, id)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+)))]
+fn with_app_id(
+    attrs: winit::window::WindowAttributes,
+    _app_id: Option<&str>,
+) -> winit::window::WindowAttributes {
+    attrs
 }
 
 /// Opens the window and runs until it is closed.
@@ -220,6 +256,7 @@ impl<A: App> Runner<A> {
             .with_title(opts.title.clone())
             .with_inner_size(LogicalSize::new(opts.size.0, opts.size.1))
             .with_visible(false);
+        let attrs = with_app_id(attrs, opts.app_id.as_deref());
         let window = Arc::new(
             event_loop
                 .create_window(attrs)
