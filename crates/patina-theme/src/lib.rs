@@ -155,6 +155,20 @@ pub struct Theme {
     pub radii: Radii,
     pub type_scale: TypeScale,
     pub motion: Motion,
+    pub terminal: TerminalColors,
+}
+
+/// Integrated terminal colors: the 16 ANSI colors (black, red, green,
+/// yellow, blue, magenta, cyan, white, then their bright variants) and the
+/// default foreground and background.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalColors {
+    pub background: Color,
+    pub foreground: Color,
+    pub ansi: [Color; 16],
+    /// Selected cells (behind the text).
+    pub selection: Color,
+    pub cursor: Color,
 }
 
 impl Theme {
@@ -263,6 +277,20 @@ mod tests {
         }
         let b = contrast_ratio(c.input_border, c.input_bg);
         assert!(b >= AA_NON_TEXT, "{}: input border = {b:.2}", theme.name);
+        // Terminal: the six hues and their bright variants are AA text on
+        // the terminal background; bright black (dim text, suggestions)
+        // is at least 3:1.
+        let term = &theme.terminal;
+        let t = contrast_ratio(term.foreground, term.background);
+        assert!(t >= AA_TEXT, "{}: terminal text = {t:.2}", theme.name);
+        for i in (1..=6).chain(9..=14) {
+            let r = contrast_ratio(term.ansi[i], term.background);
+            assert!(r >= AA_TEXT, "{}: terminal ansi {i} = {r:.2}", theme.name);
+        }
+        let r = contrast_ratio(term.ansi[8], term.background);
+        assert!(r >= AA_NON_TEXT, "{}: terminal ansi 8 = {r:.2}", theme.name);
+        let r = contrast_ratio(term.foreground, term.selection);
+        assert!(r >= AA_TEXT, "{}: terminal selection = {r:.2}", theme.name);
         for (name, s) in [
             ("error", c.error),
             ("warning", c.warning),

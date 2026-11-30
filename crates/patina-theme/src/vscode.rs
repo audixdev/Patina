@@ -429,6 +429,43 @@ pub fn parse(
     if get("button.hoverBackground").is_none() && get("button.background").is_some() {
         c.accent_hover = c.accent;
     }
+    // Terminal: on the panel background unless the theme sets its own.
+    let mut t = theme.terminal.clone();
+    t.background = get("terminal.background")
+        .or(get("panel.background"))
+        .map(|v| over(v, c.surface))
+        .unwrap_or(c.surface);
+    t.foreground = get("terminal.foreground")
+        .map(|v| over(v, t.background))
+        .unwrap_or(c.text);
+    const ANSI: [&str; 16] = [
+        "Black",
+        "Red",
+        "Green",
+        "Yellow",
+        "Blue",
+        "Magenta",
+        "Cyan",
+        "White",
+        "BrightBlack",
+        "BrightRed",
+        "BrightGreen",
+        "BrightYellow",
+        "BrightBlue",
+        "BrightMagenta",
+        "BrightCyan",
+        "BrightWhite",
+    ];
+    for (i, name) in ANSI.iter().enumerate() {
+        if let Some(v) = get(&format!("terminal.ansi{name}")) {
+            t.ansi[i] = over(v, t.background);
+        }
+    }
+    t.selection = get("terminal.selectionBackground")
+        .map(|v| over(v, t.background))
+        .unwrap_or(c.selection);
+    t.cursor = get("terminalCursor.foreground").map_or(c.caret, |v| over(v, t.background));
+    theme.terminal = t;
     theme.colors = c;
 
     let mut rules = Vec::new();
@@ -582,6 +619,33 @@ mod tests {
             .unwrap();
         assert_eq!(f.foreground, Some(Color::hex(0x00ff00)));
         assert!(f.font_style.unwrap().bold);
+    }
+
+    #[test]
+    fn imports_terminal_colors() {
+        let text = r##"{
+            "type": "dark",
+            "colors": {
+                "panel.background": "#102030",
+                "terminal.foreground": "#e0e0e0",
+                "terminal.ansiRed": "#ff0000",
+                "terminal.ansiBrightCyan": "#00ffff",
+                "terminal.selectionBackground": "#ffffff00",
+            }
+        }"##;
+        let theme = parse(text, None, None, &mut |_| Err("none".into()))
+            .unwrap()
+            .theme;
+        let t = &theme.terminal;
+        let base = Theme::verdigris_dark().terminal;
+        assert_eq!(t.background, Color::hex(0x102030));
+        assert_eq!(t.foreground, Color::hex(0xe0e0e0));
+        assert_eq!(t.ansi[1], Color::hex(0xff0000));
+        assert_eq!(t.ansi[14], Color::hex(0x00ffff));
+        // Unset colors keep Verdigris; a transparent selection flattens
+        // onto the background.
+        assert_eq!(t.ansi[2], base.ansi[2]);
+        assert_eq!(t.selection, Color::hex(0x102030));
     }
 
     #[test]

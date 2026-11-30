@@ -3,7 +3,8 @@
 
 use crate::tokens::{FontStyle, SemanticTheme, TokenRule, TokenStyle, TokenTheme};
 use crate::{
-    Color, Colors, Motion, Radii, Spacing, SyntaxTheme, Theme, ThemeKind, TypeScale, TypeStep,
+    Color, Colors, Motion, Radii, Spacing, SyntaxTheme, TerminalColors, Theme, ThemeKind,
+    TypeScale, TypeStep,
 };
 use std::sync::Arc;
 
@@ -221,6 +222,30 @@ pub fn dark() -> Theme {
         radii: radii(),
         type_scale: type_scale(),
         motion: motion(),
+        terminal: TerminalColors {
+            background: c(0x151817),
+            foreground: text,
+            ansi: [
+                c(0x2A302D), // black
+                c(0xE47F6C), // red (rose clay)
+                c(0x93C483), // green (lichen)
+                c(0xDDB45A), // yellow (brass)
+                c(0x7FB2E2), // blue (patina blue)
+                c(0xC6A0DC), // magenta (lavender)
+                c(0x5FC4A8), // cyan (verdigris)
+                c(0xC9C3B4), // white
+                c(0x7A8781), // bright black
+                c(0xF09A89),
+                c(0xAED79F),
+                c(0xEBCB7E),
+                c(0xA1C8EC),
+                c(0xD9BBE8),
+                c(0x88D9C2),
+                c(0xEFEADF),
+            ],
+            selection: c(0x2B4B43),
+            cursor: c(0x5FC4A8),
+        },
     }
 }
 
@@ -289,5 +314,29 @@ pub fn light() -> Theme {
         radii: radii(),
         type_scale: type_scale(),
         motion: motion(),
+        terminal: TerminalColors {
+            background: c(0xF1EDE4),
+            foreground: text,
+            ansi: [
+                c(0x232D29), // black
+                c(0xA8392A), // red
+                c(0x386F33), // green
+                c(0x7D5700), // yellow
+                c(0x2B6196), // blue
+                c(0x7A4A9C), // magenta
+                c(0x136A59), // cyan
+                c(0xB8B1A3), // white
+                c(0x737B76), // bright black
+                c(0xB43F2F),
+                c(0x3A7234),
+                c(0x8A6000),
+                c(0x2F69A3),
+                c(0x8550AA),
+                c(0x167362),
+                c(0xD8D1C1),
+            ],
+            selection: c(0xBEE0D5),
+            cursor: c(0x1D7562),
+        },
     }
 }
