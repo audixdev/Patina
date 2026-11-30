@@ -74,6 +74,8 @@ tree-sitter-yaml = "0.7"
 tree-sitter-bash = "0.25"
 # LSP message types: MIT.
 lsp-types = "0.97"
+# Terminal emulation (VT parser, grid, PTY): Apache-2.0.
+alacritty_terminal = { version = "0.26", default-features = false }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
