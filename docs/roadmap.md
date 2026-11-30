@@ -393,19 +393,31 @@ startup) come first.
   alacritty_terminal but untested)
 
 #### M10: Hardening and the exit review
-- [ ] Every budget re-measured on reference machine A with the startup
-      harness and benches. CI runs the non-GPU benches for regressions
+- [x] Every budget re-measured on reference machine A with the startup
+      harness and benches (`docs/perf.md` "M10"; all four met). CI runs
+      the non-GPU criterion benches in quick mode (job `benches`: `main`
+      baseline cached, PRs compared; informational, never fails)
 - [ ] Manual test matrix recorded (IME, Orca, Wayland/X11, HiDPI and
-      fractional scaling)
-- [ ] Generated third-party license bundle for release builds
-- [ ] Re-check the advisory ignores in `deny.toml`
-- [ ] Retire `spikes/ui-spike`, and `spikes/gpui-hello` unless still useful
-- [ ] Phase 1 summary for the maintainer, then plan Phase 2
-- [ ] Moved from M3: verify the AccessKit tree with Orca; partial present
-      using the tracked damage regions (only if profiling shows a need);
-      re-check D5 (GL default) on other GPUs; re-measure Patina vs VS Code
-      / VSCodium and update the README numbers
-
+      fractional scaling). Only startup under X11 (XWayland) checked so
+      far (works, 91 ms p50); the hand-run rows need the maintainer
+- [x] Generated third-party license bundle for release builds
+      (`scripts/third-party-licenses.py`: 275 crates linked into
+      `patina`, own license files or the standard MIT/Apache text with
+      the crate's authors, plus `THIRD_PARTY_NOTICES`; CI job `licenses`
+      checks every crate has text and uploads the bundle)
+- [x] Re-check the advisory ignores in `deny.toml`: all six still match,
+      also with the newest semver-compatible AccessKit/zbus (lockfile not
+      changed)
+- [x] Retire `spikes/ui-spike` and `spikes/gpui-hello` (deleted; in git
+      history). `exthost-spike` stays (CI runs it)
+- [x] Phase 1 summary for the maintainer (`docs/handoff.md`); Phase 2
+      planning is the next session
+- [ ] Moved from M3: verify the AccessKit tree with Orca (manual);
+      partial present using damage regions (not needed: every budget is
+      met without it); [x] re-check D5 on this machine (GL holds; NVIDIA
+      dGPU falls back to Vulkan, `docs/perf.md` "M10"), other GPUs still
+      open; [x] re-measure Patina vs VS Code and update the README
+      (VSCodium not installed, not measured)
 
 ### Open decisions for Phase 1 (maintainer)
 

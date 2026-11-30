@@ -125,9 +125,12 @@ Repository layout:
   `docs/brand.md`).
 - `scripts/` — `bench-startup.sh` (the external startup timer used for every
   startup number in `docs/perf.md`), `measure-idle.sh` (idle CPU and
-  memory).
+  memory), `third-party-licenses.py` (license bundle for release builds;
+  `--check` in CI).
 - `exthost/` — Node extension host (plain JS, no build step yet).
-- `spikes/` — throwaway Phase 0 experiments; not shipped.
+- `spikes/` — throwaway Phase 0 experiments; not shipped. Only
+  `exthost-spike` is left (CI runs it end to end); `ui-spike` and
+  `gpui-hello` were retired in M10 (see git history).
 - `docs/` — ADRs, roadmap, perf, compat, design notes, manual test matrix
   (`manual-tests.md`).
 
@@ -188,6 +191,7 @@ Never claim a budget is met without a measurement.
 nix-shell --run "cargo test --workspace"
 nix-shell --run "cargo clippy --workspace --all-targets -- -D warnings"
 nix-shell --run "cargo deny check"
+nix-shell --run "scripts/third-party-licenses.py [--check]"   # license bundle -> target/
 nix-shell --run "cargo run -p patina-app -- PATH"      # the patina binary
 nix-shell --run "scripts/bench-startup.sh -n 20"       # startup benchmark (build --release first)
 nix-shell --run "target/release/patina --bench-type 1000 FILE"   # keystroke -> GPU done
@@ -200,6 +204,5 @@ nix-shell --run "cargo bench -p patina-terminal"                # terminal parse
 nix-shell --run "target/release/patina --bench-terminal-scroll 500 ."  # full terminal screen per frame
 nix-shell --run "cargo run -p patina-lsp --example lsp-probe -- FILE rust NEEDLE"  # a real server's latency
 nix-shell --run "PATINA_LSP_BENCH=crate/src/main.rs cargo test --release -p patina-workbench lsp_keystroke_cost -- --ignored --nocapture"
-nix-shell --run "cargo run -p ui-spike --release"      # Phase 0 UI spike
 nix-shell --run "cargo run -p exthost-spike"           # Phase 0 ext host spike
 ```

@@ -1,6 +1,89 @@
 # Handoff: project state for the next session
 
-## Latest session summary (2026-11-30, M9: integrated terminal)
+## Latest session summary (2026-11-30, M10: Phase 1 exit + README)
+
+**M10 is done except the hand-run manual matrix.** All uncommitted, on
+top of `cb16c5e` (M9 is committed). fmt, clippy `-D warnings`,
+`cargo test --workspace` (`PROPTEST_CASES=4096`, 327 passed) and
+`cargo deny check` pass after the changes. No Rust code paths changed
+(only a doc comment), so the measured binary is M9's.
+
+### Done
+- **Budgets re-measured** on machine A (`docs/perf.md` "M10"), desktop in
+  use (load ~4): startup 77 ms p50 with a folder; idle RSS 132 MiB
+  (folder) / 141 MiB (3.5k-line file), 0 CPU ticks in 5/5 runs;
+  keystroke → GPU done p99 3.8 ms (10k-line Rust); 100 MB page-jump
+  scroll p99 7.8–8.1 ms, worst 9.7 ms. **All four budgets met.**
+- **VS Code 1.119 re-measured** the same way, same session: startup
+  median 1.39 s (0.95–1.69 s), PSS 837–870 MiB over 12 processes, ~10 s
+  of CPU to start, 0.02–0.47 s CPU per idle 10 s, 638 MB package.
+  VSCodium not measured (not installed; would need a download).
+- **README rewritten** for the end of Phase 1: "Why switch" table with
+  ratios (startup ~18×, memory ~10–12×, CPU to start ~50×, size ~19×),
+  what that means day to day, privacy/licensing/migration points, "What
+  works today", an updated comparison table (incl. where VS Code is
+  ahead), full numbers with caveats, roadmap with M1–M10 ticked, new CLI
+  options and layout.
+- **D5 re-checked:** GL 77 ms vs Vulkan 171 ms vs XWayland-GL 91 ms. With
+  NVIDIA PRIME offload, GL did not come up and Patina fell back to Vulkan
+  on the RTX 3050 Ti (309 ms). Fallback works; cause not investigated.
+- **License bundle:** `scripts/third-party-licenses.py` (no new deps;
+  `cargo metadata` + each crate's own license files, else the standard
+  MIT/Apache text with the crate's authors; appends
+  `THIRD_PARTY_NOTICES`). 275 crates, all with text. `--check` mode.
+- **CI:** new `benches` job (all 6 criterion benches, `--quick`; `main`
+  baseline saved on push, PRs compared; informational) and `licenses`
+  job (check + upload bundle). Not run on GitHub yet.
+- **Advisory ignores** re-checked: all six still match, even after a
+  trial `cargo update` to accesskit_winit 0.34.2 / zbus 5.19 (reverted;
+  `deny.toml` comment updated).
+- **Spikes retired:** `spikes/ui-spike` and `spikes/gpui-hello` deleted
+  (workspace members, `Cargo.lock`, CLAUDE.md, `quad.rs` comment updated).
+
+### Assumptions made
+- Phase 1 counts as done for the README ("Phase 1 is done", with the
+  hand-run matrix noted as still being recorded), as you said.
+- VS Code comparison uses PSS summed over the process tree as the
+  headline memory number, `--prof-append-timers` for its startup (as in
+  M3), and the same throwaway, quiet profile.
+- Ratios in the README are rounded from the medians in `docs/perf.md`.
+- The license bundle covers the Rust crates linked into `patina` for
+  x86_64 Linux; Node and extension-host code arrive in Phase 2.
+- CI bench regressions are reported, never fatal.
+
+### Questions for you
+1. Read the README's "Why switch" section; it is now marketing-facing.
+   OK to lead with the ratio column, or prefer raw numbers only?
+2. Manual matrix (`docs/manual-tests.md`): every row is still "not run"
+   (IME, Orca, X11 clipboard, HiDPI, terminal apps). This is the only
+   M10 item left.
+3. Install VSCodium for a measured comparison (needs a download)?
+4. NVIDIA offload: GL fails, Vulkan fallback costs 309 ms. Worth a look
+   in Phase 2, or fine as is?
+5. Still open from M9: chords in the terminal, Ctrl+P/E/B in the
+   terminal; from M8/M7: icons for Problems/completion kinds, VS Code
+   built-in themes import, optional grammars.
+
+### Suggested commit split
+1. `Retire the Phase 0 UI and GPUI spikes`: `spikes/ui-spike`,
+   `spikes/gpui-hello`, root `Cargo.toml`, `Cargo.lock`,
+   `crates/patina-ui/src/render/quad.rs`, the CLAUDE.md spikes lines.
+2. `Third-party license bundle and CI bench/license jobs`:
+   `scripts/third-party-licenses.py`, `.github/workflows/ci.yml`,
+   `deny.toml` (advisory re-check comment), the CLAUDE.md scripts/commands
+   lines.
+3. `M10: Phase 1 exit measurements and README`: `README.md`,
+   `docs/perf.md`, `docs/roadmap.md`, `docs/handoff.md`.
+
+Independent of each other; CLAUDE.md has hunks for 1 and 2 (or commit it
+with 3).
+
+Next: run the manual matrix, then plan Phase 2 (protocol v1, `vscode.*`
+shim, Open VSX client) in `docs/roadmap.md`.
+
+---
+
+## Previous session summary (2026-11-30, M9: integrated terminal)
 
 **M9 is implemented and measured in the GUI** (the desktop was unlocked
 this time; someone was using it, so some numbers are noisy). All

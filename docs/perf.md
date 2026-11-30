@@ -22,6 +22,15 @@ for every number.
 | Open + scroll 100 MB file | no freeze | Load 173 ms off the UI thread; window shown first. Worst-case page-jump scroll p99 7.8 ms/frame | Met for the spike |
 | Lazy extension host | starts only on activation | Verified: no process until the first command; 28–30 ms to ready | Met |
 
+M10 update (end of Phase 1): **all four budgets re-measured and met**
+on machine A with the desktop in use (load ~4). Startup 77 ms p50 with a
+folder (n=19; **met**); idle RSS 132 MiB with a folder, 141 MiB with a
+3,500-line file open, 0 CPU ticks in 10 s in 5 of 5 runs (**met**);
+keystroke → GPU done p99 3.8 ms in a 10k-line Rust file (**met** for our
+share); 100 MB page-jump scrolling p99 7.8–8.1 ms, worst frame 9.7 ms
+(**met**, no freeze). Re-measured against VS Code 1.119 for the README.
+See "M10".
+
 M9 update: the integrated terminal. Keystroke → GPU done in a
 10k-line Rust file is **3.3–3.6 ms p99** without a language server and
 **5.5–5.8 ms p99 with rust-analyzer attached** (**met** for our share;
@@ -75,6 +84,95 @@ Linux default (decision D5)**, cold start to first presented frame 81 ms
 p50 (**met**; Vulkan, now only a fallback, 198 ms); idle RSS 127–129 MiB
 (met), idle CPU 0 ticks in 10 s. Details in "M3: the `patina` binary opens
 a window".
+
+## M10: Phase 1 exit measurements (2026-11-30)
+
+Machine A, release build of the M9 tree plus the M10 changes (no code
+changes on the measured paths), GL backend, Wayland (KDE). The desktop
+was in use (load average 3.7–4.9), so startup numbers are a little
+noisy on both sides. Scratch `PATINA_HOME`; `--no-lsp` everywhere unless
+stated (VS Code ran with no extensions either).
+
+### Patina
+
+| Measurement | Command | Result |
+|---|---|---|
+| Startup, folder | `scripts/bench-startup.sh -n 20 -- target/release/patina --startup-report --no-lsp .` | first run 329 ms (after a rebuild); warm n=19: min 74.8, **p50 76.7**, p90 79.6, max 79.7 ms |
+| Startup, empty window | `scripts/bench-startup.sh -n 20` | first 78.2; warm min 74.9, **p50 77.3**, p90 81.0 ms |
+| Keystroke → GPU done, 10k-line Rust file | `patina --no-lsp --bench-type 1000 <crate>/src/main.rs` | p50 2.08, **p99 3.78**, max 10.7 ms (CPU to present p99 2.87 ms); RSS at end 178 MiB |
+| 100 MB scroll, distinct ~78-char lines (1.33M lines; `{i:08d} let value_{i} = compute(…, "item-…") + offset; // line {i}`) | `patina --no-lsp --bench-scroll 500 big.txt`, 2 runs | p50 7.37 / 7.14, **p99 7.84 / 8.14**, max 9.7 / 9.4 ms; 7,927 / 8,337 lines shaped ahead; RSS 255 MiB |
+| Stripped binary | `strip` of `target/release/patina` | 33.0 MB (M3: 16.4 MB; grammars, LSP and terminal since) |
+
+A first scroll run on a file of one repeated line gave p99 3.4 ms: every
+line hits the shaped-line cache. Not representative; the table uses
+distinct lines.
+
+Idle and memory: launched, then sampled at 3 s and 13 s with a
+process-tree sum of `smaps_rollup` and `utime+stime` (the same method as
+for VS Code below; `scripts/measure-idle.sh` gives the main process
+only):
+
+| Scenario | Processes | PSS | Anonymous | RSS sum | CPU ticks at 3 s | Ticks 3–13 s |
+|---|---|---|---|---|---|---|
+| `patina .` (2 runs) | 1 | 72 MiB | 29 MiB | 132 MiB | 10–11 | **0** |
+| `patina crates/patina-workbench/src/shell.rs` (3,467 lines; 2 runs) | 1 | 81–82 MiB | 36 MiB | 141–142 MiB | 18 | **0** |
+| same file + `--command workbench.action.terminal.toggleTerminal` | 2 (patina + shell) | 86 MiB | 39 MiB | 150 MiB | 20 | **0** |
+
+### VS Code 1.119.0, same session
+
+Throwaway profile as in "Comparison with VS Code" (telemetry, updates,
+experiments, startup editor, tips and AI features off; workspace trust
+off), `--disable-extensions`, `--new-window`, this repository as the
+folder.
+
+| Measurement | Method | Result |
+|---|---|---|
+| Startup | `--prof-append-timers` ("workbench ready" from process start), 7 runs | 945, 1241, 1302, **1387**, 1426, 1601, 1685 ms |
+| Folder open (2 runs) | process-tree sum at 15 s and 25 s | 12 processes; PSS 837 / 847 MiB; anonymous 667 / 678 MiB; RSS sum 1,528 / 1,537 MiB |
+| Folder + the same 3,467-line file (2 runs) | same | 12 processes; PSS 870 / 849 MiB; anonymous 700 / 678 MiB; RSS sum 1,560 / 1,537 MiB |
+| CPU while starting | ticks summed over the tree at 15 s | 963–1,006 (~10 s of CPU) |
+| CPU while idle | ticks between 15 s and 25 s, no input | 2, 21, 47, 23 |
+| Package size | `du -sh` of the store path | 638 MB (closure with dependencies 1.58 GB) |
+
+Not measured on VS Code: keystroke latency and large-file scrolling (no
+comparable harness). VSCodium: not installed, not measured; installing it
+would have meant a download, so it was skipped.
+
+Compared with 2026-11-28 (M3 preview vs VS Code): Patina's startup is
+unchanged (81 → 77 ms); anonymous memory is the same 29 MiB and RSS
+about the same (129 → 132 MiB), but PSS went *down* (107 → 72 MiB).
+PSS divides shared pages among the processes mapping them, so it moves
+with whatever else maps the same libraries and driver; not investigated
+further. VS Code
+measured slower and larger today (838 ms → 1.39 s median; PSS 774 →
+842 MiB), likely the load on the machine and the larger repository.
+
+### D5 re-check: GPU backend and display server
+
+`bench-startup.sh -n 12 -- patina --startup-report --no-lsp .`, same
+session:
+
+| Backend / session | First run | Warm p50 (n=11) | p90 |
+|---|---|---|---|
+| GL (default), Wayland, AMD iGPU | 90.6 ms | **77.1 ms** | 79.6 ms |
+| `WGPU_BACKEND=vulkan`, Wayland, AMD iGPU | 1,733 ms (loader cold) | 171.3 ms | 176.2 ms |
+| GL, X11 (XWayland; `WAYLAND_DISPLAY` unset) | 81.5 ms | 91.1 ms | 94.8 ms |
+| NVIDIA offload (`__NV_PRIME_RENDER_OFFLOAD=1`, NVIDIA EGL vendor) | 556 ms | 308.7 ms (n=5) | 319 ms |
+
+GL stays the right default here (D5 holds): Vulkan is 2.2× slower to the
+first frame, X11 works and costs ~14 ms more. With NVIDIA offload, GL
+did not come up on the NVIDIA EGL vendor and Patina fell back to Vulkan
+on the RTX 3050 Ti (log: `backend="vulkan" adapter=NVIDIA GeForce RTX
+3050 Ti Laptop GPU`), 309 ms including waking the dGPU. The fallback
+works; why GL fails there was not investigated. Other GPUs/machines:
+still not checked (needs hardware).
+
+### CI
+
+The `benches` job runs every criterion bench in `--quick` mode: pushes to
+`main` save a `main` baseline (cached), pull requests print the change
+against it. It does not fail on regressions (shared runners are too
+noisy); budgets stay measured here, on machine A.
 
 ## M9: integrated terminal (2026-11-30)
 
