@@ -10,8 +10,11 @@ version = 2
 yanked = "deny"
 # Every ignore needs a reason and is re-reviewed each phase (docs/roadmap.md).
 # All of these are transitive. Since M3 (2026-11-28) the AccessKit ones are
-# reachable from the shipped `patina` binary (patina-ui -> accesskit_winit),
-# not only from spikes/ui-spike.
+# reachable from the shipped `patina` binary (patina-ui -> accesskit_winit).
+# Re-checked in M10 (2026-11-30): all six still match. Updating to the
+# newest semver-compatible AccessKit (accesskit_winit 0.34.2, accesskit_unix
+# 0.24.1, zbus 5.19) keeps zbus_xml 5.1 -> quick-xml 0.38 and the zvariant/
+# zbus_names versions flagged, so the lockfile was left as it was.
 ignore = [
     # quick-xml 0.38 via accesskit_unix -> zbus -> zbus_xml (parses D-Bus
     # introspection XML from session-bus peers). Fixed in quick-xml >= 0.41;

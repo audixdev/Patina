@@ -65,6 +65,62 @@ jobs:
       - name: Extension host spike (end to end)
         run: cargo run -p exthost-spike --release
 
+  # Non-GPU criterion benches in quick mode. Pushes to main save the
+  # results as the `main` baseline (cached); pull requests print the change
+  # against it. Informational only: shared runners are too noisy to fail a
+  # build on a percentage. Budgets are measured on machine A (docs/perf.md).
+  benches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries (fonts for the shaping bench)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev \
+            libfreetype-dev fonts-dejavu-core
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache/restore@v4
+        with:
+          path: target/criterion
+          key: criterion-main-${{ github.sha }}
+          restore-keys: criterion-main-
+      - name: Run benches
+        run: |
+          if [ "${{ github.event_name }}" = push ]; then
+            args="--save-baseline main"
+          elif [ -d target/criterion ]; then
+            args="--baseline-lenient main"
+          fi
+          for b in patina-text:edit patina-text:find patina-workspace:workspace \
+                   patina-syntax:highlight patina-ui:shaping patina-terminal:emulate; do
+            cargo bench -p "${b%%:*}" --bench "${b#*:}" -- --quick --noplot $args
+          done
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: target/criterion
+          key: criterion-main-${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: criterion
+          path: target/criterion
+
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Every shipped crate has license text
+        run: python3 scripts/third-party-licenses.py --check
+      - name: Bundle
+        run: python3 scripts/third-party-licenses.py -o THIRD_PARTY_LICENSES.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: third-party-licenses
+          path: THIRD_PARTY_LICENSES.txt
+
   deny:
     runs-on: ubuntu-latest
     steps:
