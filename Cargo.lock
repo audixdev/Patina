@@ -1092,7 +1092,7 @@ dependencies = [
 
 [[package]]
 name = "exthost-spike"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "patina-exthost",
  "serde_json",
@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "patina-app"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "etcetera",
  "patina-workbench",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "patina-editor"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "patina-syntax",
  "patina-text",
@@ -2473,7 +2473,7 @@ dependencies = [
 
 [[package]]
 name = "patina-exthost"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "patina-rpc",
  "serde",
@@ -2483,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "patina-lsp"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "lsp-types",
  "patina-rpc",
@@ -2497,7 +2497,7 @@ dependencies = [
 
 [[package]]
 name = "patina-rpc"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2505,7 +2505,7 @@ dependencies = [
 
 [[package]]
 name = "patina-syntax"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "criterion",
  "patina-text",
@@ -2527,7 +2527,7 @@ dependencies = [
 
 [[package]]
 name = "patina-terminal"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "alacritty_terminal",
  "criterion",
@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "patina-text"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "chardetng",
  "criterion",
@@ -2551,7 +2551,7 @@ dependencies = [
 
 [[package]]
 name = "patina-theme"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "jsonc-parser",
  "serde_json",
@@ -2559,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "patina-ui"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -2579,7 +2579,7 @@ dependencies = [
 
 [[package]]
 name = "patina-workbench"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "jsonc-parser",
  "patina-editor",
@@ -2600,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "patina-workspace"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "criterion",
  "grep-matcher",

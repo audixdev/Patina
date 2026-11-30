@@ -1521,11 +1521,15 @@ fn integrated_terminal() {
     // Ctrl+click on `path:line` opens the file there.
     h.typ("printf 'see src/lib.rs:1:4 now\\n'");
     h.key("enter");
-    assert!(h.wait_for(|h| {
-        terminal_screen(h)
-            .iter()
-            .any(|l| l == "see src/lib.rs:1:4 now")
-    }));
+    assert!(
+        h.wait_for(|h| {
+            terminal_screen(h)
+                .iter()
+                .any(|l| l == "see src/lib.rs:1:4 now")
+        }),
+        "{:?}",
+        terminal_screen(&h)
+    );
     h.ui.paint(&mut MonoMeasure);
     let screen = terminal_screen(&h);
     let row = screen
