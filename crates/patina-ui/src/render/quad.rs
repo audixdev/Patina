@@ -1,6 +1,7 @@
 //! Instanced rectangles with rounded corners, inner borders and a per-
 //! instance clip rectangle, anti-aliased with a signed distance field.
-//! Ported from `spikes/ui-spike/src/quad.rs` and extended.
+//! Ported from the Phase 0 UI spike (`spikes/ui-spike/src/quad.rs`, retired
+//! in M10; see git history) and extended.
 
 use bytemuck::{Pod, Zeroable};
 

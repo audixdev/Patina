@@ -3864,20 +3864,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ui-spike"
-version = "0.0.1"
-dependencies = [
- "accesskit",
- "accesskit_winit",
- "bytemuck",
- "glyphon",
- "patina-text",
- "pollster",
- "wgpu",
- "winit",
-]
-
-[[package]]
 name = "unarray"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
