@@ -149,11 +149,14 @@ impl FontInit {
 /// themes use, so the font files are loaded and parsed on the font thread
 /// instead of during the first frame.
 fn warm_up(fs: &mut FontSystem) {
+    // Bold monospace: shell prompts and syntax themes use it, and a cold
+    // face cost the first frame ~9 ms with a terminal open (M9).
     for (family, weight) in [
         (Family::SansSerif, 400),
         (Family::SansSerif, 500),
         (Family::SansSerif, 600),
         (Family::Monospace, 400),
+        (Family::Monospace, 700),
     ] {
         let mut b = Buffer::new(fs, Metrics::new(13.0, 18.0));
         b.set_text(
